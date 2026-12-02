@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">RepoLoom · 旧版</title>
+  <desc id="desc">Legacy interwoven repository threads. The colours adapt to the system appearance.</desc>
+  <style>
+    .canvas { fill: #10151d; }
+    .inset { stroke: #f6cc7d; opacity: .18; }
+    .warp { stroke: #f7f0e2; }
+    .weft { stroke: #e8b45a; }
+    @media (prefers-color-scheme: light) {
+      .canvas { fill: #f3f4f6; }
+      .inset { stroke: #9a6516; opacity: .2; }
+      .warp { stroke: #1c2128; }
+      .weft { stroke: #9a6516; }
+    }
+  </style>
+  <rect class="canvas" width="1024" height="1024" rx="232"/>
+  <rect class="inset" x="58" y="58" width="908" height="908" rx="186" fill="none" stroke-width="12"/>
+  <g class="warp" fill="none" stroke-width="48" stroke-linecap="round">
+    <path d="M324 274v476"/>
+    <path d="M512 202v620"/>
+    <path d="M700 274v476"/>
+  </g>
+  <g class="weft" fill="none" stroke-width="58" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M236 412c94-82 184-82 276 0s182 82 276 0"/>
+    <path d="M236 612c94 82 184 82 276 0s182-82 276 0"/>
+  </g>
+</svg>

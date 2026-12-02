@@ -1,0 +1,214 @@
+export interface AppInfo {
+  home: string;
+  version: string;
+}
+
+export type ToolStatus = "ok" | "warn" | "missing";
+
+export interface ToolCheck {
+  id: string;
+  label: string;
+  status: ToolStatus;
+  required: boolean;
+  version: string | null;
+  path: string | null;
+  detail: string | null;
+}
+
+export interface DoctorReport {
+  checks: ToolCheck[];
+  generatedAt: number;
+  ready: boolean;
+  gitPath: string | null;
+  warnings: number;
+  missing: number;
+}
+
+export interface Root {
+  id: number;
+  path: string;
+  enabled: boolean;
+  createdAt: number;
+  lastScanAt: number | null;
+  repoCount: number;
+}
+
+export interface Repo {
+  id: number;
+  path: string;
+  name: string;
+  kind: string;
+  remoteUrl: string | null;
+  remoteHost: string | null;
+  remoteOwner: string | null;
+  remoteName: string | null;
+  branch: string | null;
+  headSha: string | null;
+  headSubject: string | null;
+  headAuthor: string | null;
+  lastCommitAt: number | null;
+  dirtyFiles: number;
+  ahead: number;
+  behind: number;
+  branchCount: number;
+  tagCount: number;
+  sizeBytes: number;
+  gitBytes: number;
+  codeBytes: number;
+  untrackedBytes: number;
+  ignoredBytes: number;
+  status: string;
+  favorite: boolean;
+  notes: string | null;
+  lastSeenAt: number;
+  rootId: number | null;
+  rootPath: string | null;
+}
+
+export interface IgnoredPath {
+  path: string;
+  reason: string | null;
+  createdAt: number;
+}
+
+export interface BackupSource {
+  id: number;
+  name: string;
+  path: string;
+  createdAt: number;
+  repoCount: number;
+}
+
+export interface SourceRepo {
+  name: string;
+  path: string;
+  bare: boolean;
+  matchedRepoId: number | null;
+  matchedRepoName: string | null;
+  matchedRepoPath: string | null;
+}
+
+export interface BackupSourceReport {
+  source: BackupSource;
+  repos: SourceRepo[];
+  matched: number;
+  unmatched: number;
+  monitoredWithoutSource: number;
+}
+
+export interface BackupResult {
+  repoId: number;
+  repoName: string;
+  target: string | null;
+  remoteName: string;
+  status: "ok" | "skipped" | "failed";
+  action: string;
+  message: string;
+  pushed: boolean;
+  branchCount: number;
+}
+
+export interface BackupReport {
+  sourceId: number;
+  sourceName: string;
+  remoteName: string;
+  pushMode: string;
+  results: BackupResult[];
+  created: number;
+  converted: number;
+  pushed: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface BackupProgress {
+  index: number;
+  total: number;
+  repoName: string;
+  status: string;
+  message: string;
+}
+
+export interface GitServerStatus {
+  running: boolean;
+  name: string;
+  sourceId: number | null;
+  sourceName: string | null;
+  bind: string | null;
+  port: number | null;
+  allowWrite: boolean;
+  pid: number | null;
+  urls: string[];
+}
+
+export interface RepoQuery {
+  search?: string;
+  favoriteOnly?: boolean;
+  dirtyOnly?: boolean;
+  status?: string;
+  rootId?: number | null;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface Remote {
+  name: string;
+  url: string;
+  host: string | null;
+}
+
+export interface BranchInfo {
+  name: string;
+  sha: string;
+  lastCommitAt: number | null;
+  upstream: string | null;
+  current: boolean;
+}
+
+export interface CommitInfo {
+  sha: string;
+  author: string;
+  at: number;
+  subject: string;
+}
+
+export interface RepoDetail {
+  repo: Repo;
+  remotes: Remote[];
+  branches: BranchInfo[];
+  commits: CommitInfo[];
+  diskSize: number;
+}
+
+export interface Stats {
+  total: number;
+  active: number;
+  missing: number;
+  dirty: number;
+  favorites: number;
+  roots: number;
+  withRemote: number;
+  lastScanAt: number | null;
+}
+
+export interface ScanProgress {
+  phase: "discover" | "probe" | "done" | string;
+  root: string | null;
+  current: number;
+  total: number;
+  repo: string | null;
+}
+
+export interface ScanSummary {
+  added: number;
+  updated: number;
+  missing: number;
+  found: number;
+  durationMs: number;
+  canceled: boolean;
+}
+
+export type FilterKey = "all" | "favorite" | "dirty" | "missing";
+
+export type ViewMode = "list" | "cards";

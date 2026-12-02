@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">RepoLoom · 小尺寸</title>
+  <desc id="desc">A simplified dark RepoLoom icon for 16 and 32 pixel rendering.</desc>
+  <g transform="translate(6.25 6.25) scale(0.8046875)">
+    <rect width="64" height="64" rx="14.5" fill="#10151d"/>
+    <g fill="none" stroke="#f7f0e2" stroke-width="3.5" stroke-linecap="round">
+      <path d="M20 18v28"/>
+      <path d="M32 18v28"/>
+      <path d="M44 18v28"/>
+    </g>
+    <path d="M14 32c6-5.9 12-5.9 18 0s12 5.9 18 0" fill="none" stroke="#e8b45a" stroke-width="5" stroke-linecap="round"/>
+    <path d="M32 18v28" fill="none" stroke="#f7f0e2" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+</svg>

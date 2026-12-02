@@ -1,0 +1,53 @@
+{
+  "name": "repoloom",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local Git repository index, backup and lightweight Git service",
+  "license": "MIT OR Apache-2.0",
+  "author": "NirvanaCh7",
+  "type": "module",
+  "packageManager": "pnpm@12.25.1",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "build:app": "tauri build --bundles app",
+    "build:windows": "tauri build --bundles nsis",
+    "package:dmg": "bash scripts/package-dmg.sh",
+    "package:dmg:arm": "TARGET=aarch64-apple-darwin ARCH=arm64 bash scripts/package-dmg.sh",
+    "build:dmg": "tauri build --target universal-apple-darwin --bundles app && pnpm package:dmg",
+    "build:dmg:arm": "tauri build --target aarch64-apple-darwin --bundles app && pnpm package:dmg:arm",
+    "icons:dark": "node scripts/generate-icons.mjs dark",
+    "icons:light": "node scripts/generate-icons.mjs light"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^6.0.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NirvanaCh7/RepoLoom.git"
+  },
+  "homepage": "https://github.com/NirvanaCh7/RepoLoom#readme",
+  "bugs": {
+    "url": "https://github.com/NirvanaCh7/RepoLoom/issues"
+  },
+  "keywords": [
+    "git",
+    "repository",
+    "backup",
+    "tauri",
+    "macos"
+  ]
+}

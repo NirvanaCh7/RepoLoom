@@ -1,0 +1,15 @@
+RepoLoom 首次打开说明
+
+RepoLoom 目前未做 Apple 签名和公证，macOS 可能提示“无法验证开发者”。
+
+推荐步骤：
+
+1. 将 RepoLoom.app 拖入「应用程序」。
+2. 双击「首次打开.command」，它会清除 RepoLoom.app 的隔离标记。
+3. 如果系统仍拦截，右键 RepoLoom.app，选择「打开」，再确认一次。
+
+也可以在「终端」里手动执行：
+
+    xattr -dr com.apple.quarantine /Applications/RepoLoom.app
+
+这个命令只清除 RepoLoom.app 的 com.apple.quarantine 扩展属性，不改动应用内容。

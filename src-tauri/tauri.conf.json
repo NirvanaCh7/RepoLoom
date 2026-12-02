@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RepoLoom",
+  "version": "0.1.0",
+  "identifier": "com.nirvanach7.repoloom",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "RepoLoom",
+        "width": 1320,
+        "height": 840,
+        "minWidth": 1080,
+        "minHeight": 660,
+        "backgroundColor": "#0a0c0f",
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+      "devCsp": "default-src 'self' http://localhost:1420; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:1420; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "本地 Git 仓库索引与管理",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    },
+    "publisher": "NirvanaCh7",
+    "homepage": "https://github.com/NirvanaCh7/RepoLoom",
+    "copyright": "Copyright © 2026 NirvanaCh7",
+    "license": "MIT OR Apache-2.0",
+    "longDescription": "RepoLoom 是一个本地优先的 Git 仓库索引、备份与轻量 Git 服务工具。它扫描并整理本机仓库，集中展示分支、提交、远端、体积与状态，支持 bare 备份、git:// 克隆和本地维护，不依赖云端账号。"
+  }
+}
