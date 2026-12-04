@@ -15,7 +15,7 @@ RepoLoom 是一个本地优先的 Git 仓库索引与管理工具：Tauri 2 + Re
 从 [Releases](https://github.com/NirvanaCh7/RepoLoom/releases) 下载：
 
 - macOS：`RepoLoom_*_macos-arm64.dmg`（Apple Silicon）
-- Windows：`RepoLoom_*_x64-setup.exe`（NSIS 安装包）
+- Windows：`RepoLoom_*_x64-setup.exe`（NSIS 安装包）、`RepoLoom_*_x64-portable.exe`（免安装单文件版）
 
 macOS 要求 10.15+；Windows 要求 10/11 与 WebView2。
 
@@ -31,7 +31,7 @@ xattr -dr com.apple.quarantine /Applications/RepoLoom.app
 
 `首次打开.command` 只做这一件事，不会修改仓库或系统配置。
 
-Windows 安装包未签名，SmartScreen 可能提示未知发布者；选择「更多信息 → 仍要运行」即可。
+Windows 安装包与免安装版均未签名，SmartScreen 可能提示未知发布者；选择「更多信息 → 仍要运行」即可。免安装版可直接运行，但不会创建开始菜单快捷方式或注册卸载信息。
 
 ## 功能
 
@@ -114,6 +114,7 @@ git push origin v0.1.0
 - `RepoLoom_*_macos-arm64.dmg`
 - `RepoLoom_*_macos-arm64.app.tar.gz`
 - `RepoLoom_*_x64-setup.exe`
+- `RepoLoom_*_x64-portable.exe`
 
 pnpm 与 Cargo 构建缓存分别配置在 Node setup 和 `Swatinem/rust-cache` 中，macOS 两个架构使用独立 cache key。
 
@@ -172,22 +173,23 @@ public/theme-init.js     首屏主题预置，避免浅色模式闪暗
 
 上一版图标存档在 `public/repoloom-legacy*.svg` 与 `src-tauri/icons/repoloom-legacy-*.svg`，不参与当前打包。
 
-## 后续规划（GitHub 层）
+## Roadmap
 
-- 通过 `gh` CLI 与 REST / GraphQL API 建立 GitHub 身份与仓库映射（远端 host/owner/name 已入库，可直接作为主键）。
-- 跟踪 release、issue、PR 动态，仓库 star / watch 状态。
-- 私密镜像 / 本地跟踪：把仓库克隆到本地或镜像到自己的私有库，不创建公开 fork；不点 GitHub Follow，由 RepoLoom 在本地维护 watchlist。镜像仍须遵守源仓库许可证，最终可见性由 GitHub 规则决定。
-- Actions 分钟数、LFS 存储与带宽用量统计，配合本地配额告警。
-- 预留多宿主扩展（GitLab / Gitee），远端解析已按 host 泛化。
+完整的里程碑、验收标准、数据模型演进与风险止损见 [docs/roadmap.md](docs/roadmap.md)。
+
+当前已交付本地仓库索引、备份与轻量 Git 服务；下一阶段是 GitHub 账号接入、远程仓库关联、Private Watch 与 Release / Issue / PR 聚合，之后再进入私有镜像、用量与多平台 Provider。
 
 ## Agents & LLMs
 
-| 内容 | Agent | Model |
+| Agent | Model | 内容 |
 | --- | --- | --- |
-| 项目名称来源 | ChatGPT | — |
-| 脚手架，本地基础功能 | 豆包 | Deepseek V4.1 Flash (high) |
-| SVG 图标 | Codex | GPT-5.6 Terra (xhigh) |
-| 审计 | QwenWork、千问办公 | Qwen4-Max、MiniMax-M3.1-Flash|
+| ChatGPT | - | 项目名称来源、计划 |
+| 豆包 | Deepseek V4.1 Flash (high) | 脚手架，本地基础功能 |
+| Codex | GPT-5.6 Terra (xhigh) | SVG 图标 |
+| QwenWork | Qwen4-Max、| 审计 |
+| 千问办公| MiniMax-M3.1-Flash|审计 |
+| TraeCN | Kuka-T (max) | 计划 |
+
 
 ## 许可证
 
