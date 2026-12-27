@@ -1,5 +1,5 @@
 //! Local loopback checks for the mixed bare/worktree backup directory.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 mod common;
 
