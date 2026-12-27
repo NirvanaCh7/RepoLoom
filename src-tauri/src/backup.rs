@@ -5,7 +5,6 @@ mod target;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db::Db;
@@ -47,7 +46,7 @@ pub(crate) fn git_path(path: &Path) -> std::borrow::Cow<'_, str> {
 
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
     let bin = tools::git_bin().ok_or_else(|| "未找到可用的 git".to_string())?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = tools::command(bin);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("GIT_NO_LAZY_FETCH", "1")

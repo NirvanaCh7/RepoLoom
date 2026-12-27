@@ -67,7 +67,7 @@ pub(super) fn run(
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
                 #[cfg(windows)]
-                let _ = Command::new("taskkill.exe")
+                let _ = crate::tools::command("taskkill.exe")
                     .args(["/PID", &child.id().to_string(), "/T", "/F"])
                     .output();
                 let _ = child.kill();

@@ -18,6 +18,14 @@
 
 “隐秘”指本机收藏不产生平台 Star，保存源码不建立 GitHub fork 关系。访问网站、克隆、下载和推送仍会留下网络请求。私有仓库的可见范围受账号权限及后续设置影响。复制前请确认有权保存源码，保留许可证和必要的声明。
 
+## 授权与平台规则
+
+RepoLoom 是独立的第三方客户端，与 GitHub 官方无隶属关系。工作台不提供匿名保证。
+
+- **保存和复制**　[GitHub 条款 D.5](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content) 允许在服务内查看和 fork 公开仓库。GitHub 也介绍了[独立复制仓库的方法](https://docs.github.com/en/repositories/creating-and-managing-repositories/duplicating-a-repository)。操作前请分别核对源仓库和历史中的授权、版权声明、组织规则与目标账号。[没有许可证的仓库](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository) 仍受默认版权规则保护。仅凭能读取源仓库，或目标设为 Private，无法确定独立重推的权限。
+- **私有副本**　推送会包含提交者信息和所选引用可达的旧文件。核实历史中是否包含凭据、个人信息、内部代码以及不可另存的第三方内容。组织项目尤其要确认是否允许保存到个人账号。请保留适用的许可证、版权和 NOTICE 文件。工作台显示克隆时 GitHub 识别的许可证，可能不完整，后续同步也需复核。
+- **自动访问**　[GitHub 条款 H](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#h-api-terms) 和[可接受使用政策](https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies) 限制过量请求、自动刷 Star、骚扰和滥用个人信息。请只关注需要的内容，遇到限流等候恢复，勿轮换或共享令牌来绕过限制。定时检查只读，平台 Star、创建仓库、推送和同步 fork 都需要手动确认。
+
 ## 连接账号与刷新
 
 本机收藏、公开仓库的匿名读取和用量报告导入都无需登录。要管理账号，在终端完成 `gh auth login -h github.com`，然后点「连接 GitHub」。应用也支持进程环境中的 `GH_TOKEN` 或 `GITHUB_TOKEN`，按以上顺序优先于 `gh`。通过访达启动的应用可能无法读取终端里的环境变量。

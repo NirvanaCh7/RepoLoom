@@ -3,7 +3,7 @@
 //! Read-only by default; write access is opt-in because `git://` has no auth.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -58,7 +58,7 @@ impl ServerRuntime {
                 .map(|root| root.join("System32").join("taskkill.exe"))
                 .unwrap_or_else(|| std::path::PathBuf::from("taskkill.exe"));
             // /T kills git-daemon and any git-upload-pack descendants.
-            let _ = Command::new(taskkill)
+            let _ = tools::command(taskkill)
                 .args(["/T", "/F", "/PID", pid.as_str()])
                 .status();
             let _ = self.child.wait();
@@ -135,7 +135,7 @@ pub fn start(
     } else {
         source_path
     };
-    let mut cmd = Command::new(git);
+    let mut cmd = tools::command(git);
     cmd.arg("daemon")
         .arg("--reuseaddr")
         .arg("--export-all")

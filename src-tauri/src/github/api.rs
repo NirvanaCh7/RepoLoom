@@ -1,5 +1,4 @@
 use std::io::Read;
-use std::process::Command;
 use std::time::Duration;
 
 use reqwest::{
@@ -84,9 +83,8 @@ fn token(job: &Job<'_>) -> Result<(Zeroizing<String>, &'static str), String> {
     }
     let bin = tools::which("gh")
         .ok_or("未找到 gh，请安装 GitHub CLI 后运行 gh auth login，或设置 GH_TOKEN")?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = tools::command(bin);
     cmd.args(["auth", "token", "--hostname", "github.com"])
-        .env_remove(BILLING_KEY)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env_remove("GH_DEBUG")

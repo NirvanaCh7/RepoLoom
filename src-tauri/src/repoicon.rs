@@ -9,9 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
-use std::process::Command;
-
-#[cfg(target_os = "macos")]
 use crate::tools;
 
 const CANDIDATES: &[&str] = &[
@@ -181,7 +178,7 @@ fn sips_png(path: &Path) -> Option<String> {
         .as_nanos();
     let out_path =
         std::env::temp_dir().join(format!("repoloom-icon-{}-{stamp}.png", std::process::id()));
-    let status = Command::new(sips)
+    let status = tools::command(sips)
         .arg("-Z")
         .arg("128")
         .arg("-s")

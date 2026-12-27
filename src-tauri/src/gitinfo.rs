@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::models::{BranchInfo, CommitInfo, Remote};
@@ -33,7 +32,7 @@ pub struct Probe {
 
 fn run_git_bytes(path: &Path, gitdir: &Path, kind: &str, args: &[&str]) -> Option<Vec<u8>> {
     let bin = crate::tools::git_bin()?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::tools::command(bin);
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
@@ -303,7 +302,7 @@ pub fn is_bare_repo(path: &Path) -> bool {
         Some(bin) => bin,
         None => return false,
     };
-    Command::new(bin)
+    crate::tools::command(bin)
         .arg(format!("--git-dir={}", path.display()))
         .args(["rev-parse", "--is-bare-repository"])
         .env("GIT_TERMINAL_PROMPT", "0")

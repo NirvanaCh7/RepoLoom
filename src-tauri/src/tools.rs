@@ -117,8 +117,23 @@ pub(crate) fn tool_path() -> Option<std::ffi::OsString> {
     env::join_paths(dirs).ok()
 }
 
+/// Local Git, hooks, editors and diagnostics do not need the workspace's
+/// tokens. An authenticated transfer adds its own scoped helper explicitly.
+pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "REPOLOOM_BILLING_TOKEN",
+        "REPOLOOM_GIT_TOKEN",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
 fn run(bin: &Path, args: &[&str]) -> Option<(bool, String, String)> {
-    let mut command = Command::new(bin);
+    let mut command = command(bin);
     command
         .args(args)
         .env("LC_ALL", "C")
@@ -302,7 +317,7 @@ fn gh_check() -> ToolCheck {
         .find(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
     let available = env_key.is_some()
         || bin.as_ref().is_some_and(|b| {
-            Command::new(b)
+            command(b)
                 .args(["auth", "token", "--hostname", "github.com"])
                 .env("GH_PROMPT_DISABLED", "1")
                 .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -670,6 +685,19 @@ pub fn run_checks(db: &Db, data_dir: &Path) -> DoctorReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_do_not_inherit_github_credentials() {
+        let cmd = command("git");
+        for key in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "REPOLOOM_BILLING_TOKEN",
+            "REPOLOOM_GIT_TOKEN",
+        ] {
+            assert!(cmd.get_envs().any(|(k, v)| k == key && v.is_none()));
+        }
+    }
 
     #[test]
     fn resolves_git_when_installed() {

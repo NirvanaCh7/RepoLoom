@@ -14,7 +14,6 @@ mod usage;
 pub(crate) mod watch;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -212,11 +211,11 @@ fn parent_dir(input: &str) -> Result<PathBuf, String> {
 
 fn external(value: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = crate::tools::command("/usr/bin/open");
     #[cfg(windows)]
-    let mut command = Command::new(crate::commands::explorer_exe());
+    let mut command = crate::tools::command(crate::commands::explorer_exe());
     #[cfg(not(any(windows, target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
+    let mut command = crate::tools::command("xdg-open");
     command
         .arg(value)
         .spawn()

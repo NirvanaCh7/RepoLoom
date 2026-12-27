@@ -32,19 +32,13 @@ const HELPER: &str = r#"!f() {
 
 fn git(cwd: &Path, secret: Option<&str>) -> Result<Command, String> {
     let bin = tools::git_bin().ok_or("未找到 Git，请先安装 Git")?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = tools::command(bin);
     cmd.current_dir(cwd);
     // Isolate inherited -c options, trace output, helpers, URL rewrites, hooks
     // and filters. User config remains intact for later use of a local clone.
     for (name, _) in std::env::vars_os() {
         let key = name.to_string_lossy().to_ascii_uppercase();
-        if key.starts_with("GIT_")
-            || key.starts_with("GH_")
-            || matches!(
-                key.as_str(),
-                "GITHUB_TOKEN" | "REPOLOOM_GIT_TOKEN" | "REPOLOOM_BILLING_TOKEN" | "SSH_ASKPASS"
-            )
-        {
+        if key.starts_with("GIT_") || key.starts_with("GH_") || key == "SSH_ASKPASS" {
             cmd.env_remove(name);
         }
     }

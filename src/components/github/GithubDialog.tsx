@@ -63,6 +63,9 @@ function EditDialog({
   const sync = dialog.kind === "syncCopy" ? dialog.copy : null;
   const link = dialog.kind === "publish" ? dialog.link : null;
   const publishing = !!(sync || link);
+  const recordedLicense = (link?.license ?? sync?.license)?.trim();
+  const license =
+    recordedLicense && !/^(NOASSERTION|NONE)$/i.test(recordedLicense) ? recordedLicense : null;
   const [name, setName] = useState("name" in dialog ? dialog.name : (link?.name ?? sync?.source ?? ""));
   const slug = githubSlug(name);
   const pin = data.pins.find((p) => p.name.toLowerCase() === slug?.toLowerCase());
@@ -201,6 +204,11 @@ function EditDialog({
                   {link.path} · {link.refCount} 个引用
                 </small>
               )}
+              <small className={license ? undefined : "gh-warning"}>
+                {license
+                  ? `克隆时识别的许可证 · ${license}，请以实际文件为准`
+                  : "未识别到许可证。请先核对授权，公开可读不代表允许独立重推。"}
+              </small>
             </div>
           ) : (
             <label className="gh-field">
@@ -334,7 +342,8 @@ function EditDialog({
                 {sync?.syncedAt
                   ? "将从源仓库重新拉取上游。"
                   : "只推送克隆时的分支和标签，不上传后来的本地提交或未提交文件。"}
-                不强推，不删除目标引用。请确认有权复制这些源码并保留许可证。
+                不强推，不删除目标引用。
+                请确认有权将源码和提交历史复制到该账号，遵守组织规则并保留许可与署名。
               </p>
             </>
           )}

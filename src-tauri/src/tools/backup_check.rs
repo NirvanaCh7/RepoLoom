@@ -2,7 +2,6 @@
 //! A version string does not tell us how they handle a non-ASCII destination.
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -85,7 +84,7 @@ fn probe(bin: &Path) -> Result<Support, String> {
     fs::create_dir(&temp).map_err(|e| format!("无法创建临时目录，{e}"))?;
     let scratch = Scratch(temp);
     let run = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new(bin)
+        let out = super::command(bin)
             .current_dir(&scratch.0)
             .args(args)
             .env("GIT_ALLOW_PROTOCOL", "file")

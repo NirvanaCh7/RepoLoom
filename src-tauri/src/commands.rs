@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -594,7 +593,7 @@ pub fn open_repo(state: State<'_, AppState>, id: i64, mode: String) -> Result<()
 fn open_repo_target(mode: &str, _path: &Path, path_str: &str) -> Result<(), String> {
     match mode {
         "finder" => {
-            let status = Command::new("open")
+            let status = tools::command("open")
                 .arg("-R")
                 .arg(path_str)
                 .status()
@@ -605,7 +604,7 @@ fn open_repo_target(mode: &str, _path: &Path, path_str: &str) -> Result<(), Stri
             Err("无法在 Finder 中打开".to_string())
         }
         "terminal" => {
-            let status = Command::new("open")
+            let status = tools::command("open")
                 .args(["-a", "Terminal", path_str])
                 .status()
                 .map_err(|e| e.to_string())?;
@@ -616,14 +615,14 @@ fn open_repo_target(mode: &str, _path: &Path, path_str: &str) -> Result<(), Stri
         }
         "editor" => {
             for app in ["Visual Studio Code", "Cursor", "Zed", "Sublime Text"] {
-                let status = Command::new("open").args(["-a", app, path_str]).status();
+                let status = tools::command("open").args(["-a", app, path_str]).status();
                 if let Ok(s) = status
                     && s.success()
                 {
                     return Ok(());
                 }
             }
-            Command::new("open")
+            tools::command("open")
                 .arg(path_str)
                 .status()
                 .map_err(|e| e.to_string())?;
@@ -644,13 +643,13 @@ pub(crate) fn explorer_exe() -> PathBuf {
 #[cfg(target_os = "windows")]
 fn open_repo_target(mode: &str, path: &Path, path_str: &str) -> Result<(), String> {
     match mode {
-        "finder" => Command::new(explorer_exe())
+        "finder" => tools::command(explorer_exe())
             .arg(format!("/select,{path_str}"))
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("无法打开资源管理器: {e}")),
         "terminal" => {
-            if Command::new("wt")
+            if tools::command("wt")
                 .args(["-d", path_str])
                 .status()
                 .map(|status| status.success())
@@ -658,7 +657,7 @@ fn open_repo_target(mode: &str, path: &Path, path_str: &str) -> Result<(), Strin
             {
                 return Ok(());
             }
-            Command::new("cmd")
+            tools::command("cmd")
                 .args(["/C", "start", "", "cmd.exe", "/K"])
                 .current_dir(path)
                 .spawn()
@@ -667,7 +666,7 @@ fn open_repo_target(mode: &str, path: &Path, path_str: &str) -> Result<(), Strin
         }
         "editor" => {
             for app in ["code", "cursor", "zed"] {
-                if Command::new("cmd")
+                if tools::command("cmd")
                     .args(["/C", app, path_str])
                     .status()
                     .map(|status| status.success())
@@ -676,7 +675,7 @@ fn open_repo_target(mode: &str, path: &Path, path_str: &str) -> Result<(), Strin
                     return Ok(());
                 }
             }
-            Command::new(explorer_exe())
+            tools::command(explorer_exe())
                 .arg(path_str)
                 .spawn()
                 .map(|_| ())
