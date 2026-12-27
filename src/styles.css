@@ -2193,6 +2193,33 @@ textarea {
   width: min(620px, 92vw);
 }
 
+.license-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  height: min(520px, 60vh);
+}
+
+.license-body :is(input, select, pre) {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.license-body pre {
+  margin: 0;
+  flex: 1;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 11.5px/1.6 var(--mono);
+  user-select: text;
+}
+
 .settings-body {
   display: flex;
   flex-direction: column;

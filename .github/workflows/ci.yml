@@ -49,6 +49,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check bundled license notices
+        run: pnpm notices:check
+
       - name: Test frontend
         run: pnpm test
 

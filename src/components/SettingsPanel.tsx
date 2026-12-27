@@ -1,7 +1,10 @@
+import { lazy, Suspense, useState } from "react";
 import type { DoctorReport, IgnoredPath } from "../types";
 import type { ThemeMode } from "../theme";
 import { Icon } from "./Icon";
 import { shortenPath } from "../utils";
+
+const LicensePanel = lazy(() => import("./LicensePanel"));
 
 interface SettingsPanelProps {
   themeMode: ThemeMode;
@@ -43,6 +46,30 @@ export function SettingsPanel({
   onClose,
 }: SettingsPanelProps) {
   const passed = doctor ? doctor.checks.filter((check) => check.status === "ok").length : 0;
+  const [licenses, setLicenses] = useState(false);
+
+  if (licenses) {
+    return (
+      <>
+        <div className="modal-backdrop" onClick={onClose} />
+        <div className="modal settings">
+          <header className="modal-head">
+            <h2>开源许可与第三方声明</h2>
+            <button className="icon-btn close" onClick={onClose} aria-label="关闭">
+              <Icon name="close" size={16} />
+            </button>
+          </header>
+          <Suspense fallback={<p className="modal-body">正在读取许可…</p>}>
+            <LicensePanel />
+          </Suspense>
+          <footer className="modal-foot">
+            <span>所有声明均随应用提供，可离线查看</span>
+            <button className="ghost tiny" onClick={() => setLicenses(false)}>返回设置</button>
+          </footer>
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
@@ -143,7 +170,7 @@ export function SettingsPanel({
         </div>
 
         <footer className="modal-foot">
-          <span>忽略名单只影响 RepoLoom，不会改动仓库文件</span>
+          <button className="ghost tiny" onClick={() => setLicenses(true)}>开源许可与第三方声明</button>
           <button className="ghost tiny" onClick={onClose}>
             关闭
           </button>
