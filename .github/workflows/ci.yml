@@ -108,3 +108,6 @@ jobs:
 
       - name: Test backup, index and migrations
         run: cargo test --manifest-path src-tauri/Cargo.toml --test backup --test database --test indexer
+
+      - name: Test GitHub workspace with local fixtures
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib github::

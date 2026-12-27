@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
+mod github;
 use crate::gitinfo::Probe;
 use crate::models::{
     BackupRepo, BackupSource, CommitInfo, IgnoredPath, Repo, RepoPage, RepoQuery, Root, Stats,
@@ -75,8 +76,12 @@ fn migrate_to_v1(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+fn migrate_to_v2(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(include_str!("schema/v2.sql"))
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), String> {
-    const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[migrate_to_v1];
+    const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[migrate_to_v1, migrate_to_v2];
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
@@ -564,6 +569,11 @@ impl Db {
             "settings",
             "ignored_repos",
             "backup_sources",
+            "github_pins",
+            "github_cache",
+            "github_clones",
+            "github_copies",
+            "github_archives",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [])
                 .map_err(|e| format!("清空 {table} 失败: {e}"))?;

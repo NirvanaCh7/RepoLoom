@@ -30,7 +30,7 @@ const PRUNE: &[&str] = &[
 ];
 
 // Git for Windows expects drive/UNC syntax in URLs, without Rust's verbatim prefix.
-fn git_path(path: &Path) -> std::borrow::Cow<'_, str> {
+pub(crate) fn git_path(path: &Path) -> std::borrow::Cow<'_, str> {
     let value = path.to_string_lossy();
     #[cfg(windows)]
     {

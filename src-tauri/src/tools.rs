@@ -112,7 +112,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     })
 }
 
-fn tool_path() -> Option<std::ffi::OsString> {
+pub(crate) fn tool_path() -> Option<std::ffi::OsString> {
     let dirs = search_dirs();
     env::join_paths(dirs).ok()
 }
@@ -283,67 +283,55 @@ fn git_identity_check(git: Option<&Path>) -> ToolCheck {
 }
 
 fn gh_check() -> ToolCheck {
-    let Some(bin) = which("gh") else {
-        return check(
-            "gh",
-            "GitHub CLI (gh)",
-            false,
-            "warn",
-            None,
-            None,
-            Some("未安装 gh：GitHub 跟踪、私有 fork / 关注，以及 Release / Actions / LFS 用量查询都不可用".into()),
-        );
+    let bin = which("gh");
+    let version = bin
+        .as_ref()
+        .and_then(|b| run(b, &["--version"]))
+        .and_then(|(ok, out, _)| {
+            ok.then(|| {
+                out.split_whitespace()
+                    .nth(2)
+                    .unwrap_or_default()
+                    .trim_start_matches('v')
+                    .to_owned()
+            })
+        });
+    // Startup diagnostics stay offline. Never capture or forward gh's raw token.
+    let env_key = ["GH_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .find(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
+    let available = env_key.is_some()
+        || bin.as_ref().is_some_and(|b| {
+            Command::new(b)
+                .args(["auth", "token", "--hostname", "github.com"])
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GH_NO_UPDATE_NOTIFIER", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+    let detail = if available {
+        format!(
+            "检测到 {} 凭据，在 GitHub 工作台连接后验证。账单与写入权限取决于账号授权",
+            env_key.unwrap_or("gh")
+        )
+    } else if bin.is_some() {
+        "请运行 gh auth login -h github.com。隐秘 Star、公开源码下载和用量报告导入可直接使用"
+            .to_string()
+    } else {
+        "未安装 gh。可设置 GH_TOKEN 连接 GitHub，或直接使用隐秘 Star、公开源码下载和用量报告导入"
+            .to_string()
     };
-    let version = run(&bin, &["--version"]).and_then(|(ok, stdout, _)| {
-        if !ok {
-            return None;
-        }
-        stdout
-            .split_whitespace()
-            .nth(2)
-            .map(|value| value.trim_start_matches('v').to_string())
-    });
-
-    let auth = run(&bin, &["auth", "status"]);
-    let (logged_in, auth_detail) = match auth {
-        Some((ok, stdout, stderr)) => {
-            let combined = format!("{stdout}\n{stderr}");
-            let logged = ok || combined.contains("Logged in to");
-            let detail = if logged {
-                combined
-                    .lines()
-                    .find(|line| line.contains("Logged in to"))
-                    .or_else(|| combined.lines().find(|line| line.contains("account")))
-                    .map(|line| line.trim().trim_start_matches("- ").to_string())
-                    .unwrap_or_else(|| "已登录".to_string())
-            } else if combined.contains("not logged") || combined.contains("not logged into") {
-                "gh 已安装但未登录：运行 gh auth login 后才能查询仓库、Release / Actions / LFS 用量"
-                    .to_string()
-            } else {
-                combined
-                    .lines()
-                    .next()
-                    .unwrap_or("无法读取 gh 登录状态")
-                    .to_string()
-            };
-            let detail = if logged {
-                format!("{detail}；可用于 Release / Actions / LFS 用量查询")
-            } else {
-                detail
-            };
-            (logged, Some(detail))
-        }
-        None => (false, Some("无法执行 gh auth status".to_string())),
-    };
-
     check(
         "gh",
         "GitHub CLI (gh)",
         false,
-        if logged_in { "ok" } else { "warn" },
+        if available { "ok" } else { "warn" },
         version,
-        Some(&bin),
-        auth_detail,
+        bin.as_deref(),
+        Some(detail),
     )
 }
 

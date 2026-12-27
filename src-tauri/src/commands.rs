@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::backup::{self, BackupOptions};
 use crate::db::Db;
+use crate::github;
 use crate::gitinfo;
 use crate::models::{
     AppInfo, BackupProgress, BackupRepo, BackupReport, BackupSource, BackupSourceReport,
@@ -23,6 +24,7 @@ pub struct AppState {
     pub db: Arc<Db>,
     pub data_dir: PathBuf,
     pub(crate) index_work: IndexWork,
+    pub github: Arc<github::Service>,
     pub server: Mutex<Option<ServerRuntime>>,
 }
 
@@ -73,6 +75,35 @@ impl IndexWork {
 }
 
 #[tauri::command]
+pub async fn github_request(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    request: github::Request,
+) -> Result<serde_json::Value, String> {
+    let edit = if matches!(request, github::Request::Clone { .. }) {
+        Some(state.index_work.begin(IndexTask::Edit)?)
+    } else {
+        None
+    };
+    let db = state.db.clone();
+    let service = state.github.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _edit = edit;
+        service.execute(&db, account_id, request, &|status| {
+            let _ = app.emit("github:progress", status);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn github_cancel(state: State<'_, AppState>) -> Result<bool, String> {
+    state.github.cancel()
+}
+
+#[tauri::command]
 pub fn list_roots(state: State<'_, AppState>) -> Result<Vec<Root>, String> {
     state.db.list_roots()
 }
@@ -80,6 +111,7 @@ pub fn list_roots(state: State<'_, AppState>) -> Result<Vec<Root>, String> {
 #[tauri::command]
 pub fn reset_data(state: State<'_, AppState>) -> Result<(), String> {
     let _edit = state.index_work.begin(IndexTask::Edit)?;
+    let _github = state.github.begin()?;
     state.db.reset_all()
 }
 
@@ -601,7 +633,7 @@ fn open_repo_target(mode: &str, _path: &Path, path_str: &str) -> Result<(), Stri
 }
 
 #[cfg(target_os = "windows")]
-fn explorer_exe() -> PathBuf {
+pub(crate) fn explorer_exe() -> PathBuf {
     std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .map(|root| root.join("explorer.exe"))

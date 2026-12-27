@@ -158,7 +158,7 @@ fn upgrades_v010_once_preserving_index_and_user_data() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     let indexes: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'idx_repos_recent'",
@@ -228,4 +228,50 @@ fn failed_migration_never_leaves_a_partially_upgraded_database() {
         )
         .unwrap();
     assert_eq!(roots, 0, "schema creation must be rolled back too");
+}
+#[test]
+fn github_migration_is_atomic_and_preserves_v1_index() {
+    let dir = common::TestDir::new("github-migration");
+    let path = dir.0.join("index.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/schema/v0.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version = 1;
+         INSERT INTO repos(id, path, name, notes, favorite, first_seen_at, last_seen_at)
+         VALUES(42, '/src/demo', 'demo', 'keep this note', 1, 10, 20);
+         CREATE TABLE github_archives (foreign_data TEXT);
+         INSERT INTO github_archives VALUES ('keep this too');",
+    )
+    .unwrap();
+    // Force the *last* v2 DDL statement to fail. Earlier steps must roll back.
+    assert!(Db::open(&path).is_err());
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let partial: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'github_*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(partial, 1);
+    let original: String = conn
+        .query_row("SELECT foreign_data FROM github_archives", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(original, "keep this too");
+    conn.execute_batch("ALTER TABLE github_archives RENAME TO other_archives")
+        .unwrap();
+    drop(conn);
+    for _ in 0..2 {
+        let db = Db::open(&path).unwrap();
+        let repo = db.get_repo(42).unwrap().unwrap();
+        assert!(repo.favorite);
+        assert_eq!(repo.notes.as_deref(), Some("keep this note"));
+    }
 }

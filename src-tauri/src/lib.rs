@@ -2,6 +2,7 @@ pub mod appearance;
 pub mod backup;
 pub mod commands;
 pub mod db;
+pub mod github;
 pub mod gitinfo;
 pub mod models;
 pub mod repoicon;
@@ -35,6 +36,7 @@ pub fn run() {
                 db: Arc::new(db),
                 data_dir: data_dir.clone(),
                 index_work: Default::default(),
+                github: Default::default(),
                 server: std::sync::Mutex::new(None),
             };
             app.manage(state);
@@ -42,6 +44,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_roots,
+            commands::github_request,
+            commands::github_cancel,
             commands::reset_data,
             commands::add_roots,
             commands::remove_root,
