@@ -1,4 +1,4 @@
-import type { BackupRepo, BackupSource, BackupTargetKind } from "./types";
+import type { BackupRepo, BackupSource, BackupTargetKind, SourceRepo } from "./types";
 
 export const backupTargetLabels = {
   bare: "裸仓库 (bare)",
@@ -33,7 +33,8 @@ interface BackupSelection {
 }
 
 export function prepareBackup(selection: BackupSelection) {
-  const { source, selected, targetKind, pushEnabled, pushAll, updateExisting, adoptExisting } = selection;
+  const { source, selected, targetKind, pushEnabled, pushAll, updateExisting, adoptExisting } =
+    selection;
   const worktree = targetKind === "worktree";
   const request: BackupRequest = {
     sourceId: source.id,
@@ -68,4 +69,49 @@ export function prepareBackup(selection: BackupSelection) {
   }
   if (pushEnabled) details.push("只备份已提交的内容。遇到分叉会停止推送该仓库。");
   return { request, confirmation: details.join("\n") };
+}
+
+export const relationshipLabels = {
+  linked: "已关联",
+  available: "可关联",
+  review: "待核对",
+  backupOnly: "仅备份",
+} as const;
+
+export type Relationship = keyof typeof relationshipLabels;
+
+export function relationship(row: SourceRepo): Relationship {
+  const { relations } = row;
+  if (relations.some((r) => r.remote && r.verified && r.bound)) return "linked";
+  if (relations.length === 0) return "backupOnly";
+  if (relations.length === 1 && relations[0].verified && !relations[0].remote) return "available";
+  return "review";
+}
+
+export function currentSnapshot(row: SourceRepo) {
+  const entry = row.saved;
+  return entry &&
+    entry.path === row.relativePath &&
+    entry.head === row.head &&
+    entry.bare === row.bare &&
+    entry.branch === row.branch
+    ? entry
+    : null;
+}
+
+// Never infer a publishing destination from names like origin or upstream.
+export function restoreTracking(row: SourceRepo, selected: string[], pull?: string, push?: string) {
+  const entry = currentSnapshot(row);
+  const available = (value?: string) =>
+    entry?.branch && value && selected.includes(value) && entry.remotes.some((r) => r.name === value)
+      ? value
+      : null;
+  const pullRemote = available(pull ?? entry?.tracking?.remote);
+  const pushRemote = available(push ?? entry?.pushRemote);
+  const branch = pullRemote
+    ? entry?.tracking?.remote === pullRemote
+      ? entry.tracking.branch
+      : row.branch
+    : null;
+  return { pullRemote, pushRemote, branch };
 }

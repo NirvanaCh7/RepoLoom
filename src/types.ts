@@ -81,7 +81,40 @@ export interface BackupSource {
   repoCount: number;
 }
 
+export interface BackupRelation {
+  repoId: number;
+  name: string;
+  path: string;
+  remote: string | null;
+  verified: boolean;
+  bound: boolean;
+}
+
+export interface SavedBackup {
+  path: string;
+  head: string | null;
+  bare: boolean;
+  branch: string | null;
+  remotes: { name: string; url: string; pushUrl?: string }[];
+  tracking?: { remote: string; branch: string };
+  pushRemote?: string;
+}
+
+export interface ManifestPreview {
+  fingerprint: string;
+  json: string;
+  total: number;
+  withRemotes: number;
+  skippedRemotes: number;
+  retained: number;
+  conflicts: string[];
+}
+
 export interface SourceRepo {
+  relativePath: string;
+  head: string | null;
+  relations: BackupRelation[];
+  saved: SavedBackup | null;
   name: string;
   path: string;
   bare: boolean;
@@ -92,6 +125,14 @@ export interface SourceRepo {
 }
 
 export interface BackupSourceReport {
+  manifest: {
+    revision: string | null;
+    generatedAt: number | null;
+    total: number;
+    missing: string[];
+    error: string | null;
+  };
+  incomplete: number;
   source: BackupSource;
   repos: SourceRepo[];
   matched: number;

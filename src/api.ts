@@ -9,6 +9,7 @@ import type {
   BackupReport,
   BackupSource,
   BackupSourceReport,
+  ManifestPreview,
   DoctorReport,
   GitServerStatus,
   IgnoredPath,
@@ -64,8 +65,20 @@ export const api = {
     invoke<string | null>("backup_receive_setting", { sourceId, repoPath }),
   applyBackup: (options: BackupRequest) => invoke<BackupReport>("apply_backup", { ...options }),
   cancelBackup: () => invoke<boolean>("cancel_backup"),
-  cloneFromSource: (sourceId: number, repoPath: string, destParent: string) =>
-    invoke<string>("clone_from_source", { sourceId, repoPath, destParent }),
+  previewBackupManifest: (sourceId: number, includeRemotes: boolean) =>
+    invoke<ManifestPreview>("preview_backup_manifest", { sourceId, includeRemotes }),
+  saveBackupManifest: (sourceId: number, includeRemotes: boolean, fingerprint: string) =>
+    invoke<void>("save_backup_manifest", { sourceId, includeRemotes, fingerprint }),
+  linkBackup: (sourceId: number, request: {
+    repoId: number; localPath: string; path: string; expectedHead: string | null; remoteName: string;
+  }) => invoke<void>("link_backup", { sourceId, request }),
+  cloneFromSource: (sourceId: number, request: {
+    path: string; destParent: string; expectedHead: string | null; revision: string | null;
+    remotes: string[]; pullRemote: string | null; pushRemote: string | null;
+  }) => invoke<string>("clone_from_source", { sourceId, request }),
+  convertBackup: (sourceId: number, request: {
+    path: string; toBare: boolean; expectedHead: string | null; expectedBranch: string | null;
+  }) => invoke<{ retained: string; bare: boolean }>("convert_backup", { sourceId, request }),
   startGitServer: (options: {
     sourceId: number;
     name: string;

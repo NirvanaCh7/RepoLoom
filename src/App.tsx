@@ -324,7 +324,7 @@ export default function App() {
   }, []);
 
   const addPathsAndScan = useCallback(
-    async (paths: string[]) => {
+    async (paths: string[], waitForIndex = false) => {
       if (scanInFlight.current) {
         notify("正在扫描，请在扫描结束后添加目录", "error");
         return 0;
@@ -336,7 +336,8 @@ export default function App() {
         return 0;
       }
       notify(`已添加 ${added.length} 个目录，开始扫描…`);
-      void runScan(added.map((root) => root.id));
+      const scanned = runScan(added.map((root) => root.id));
+      if (waitForIndex) await scanned;
       return added.length;
     },
     [loadBase, notify, runScan],
@@ -718,7 +719,7 @@ export default function App() {
             void loadBase();
           }}
           onIndexPath={async (path) => {
-            const added = await addPathsAndScan([path]);
+            const added = await addPathsAndScan([path], true);
             return added;
           }}
           notify={notify}

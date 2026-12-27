@@ -15,7 +15,8 @@ import type {
 import { formatBytes, shortenPath } from "../utils";
 import { Icon } from "./Icon";
 import { RepoPagination } from "./RepoPagination";
-import { BackupResults, BackupRows, PAGE_SIZE, ReceiveSetting } from "./BackupResults";
+import { BackupCatalog } from "./BackupCatalog";
+import { BackupResults, PAGE_SIZE } from "./BackupResults";
 
 type Tab = "backup" | "sources" | "server";
 
@@ -65,6 +66,10 @@ export function BackupPanel({
   const [newName, setNewName] = useState("");
   const [newPath, setNewPath] = useState("");
   const [sourceReport, setSourceReport] = useState<BackupSourceReport | null>(null);
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationResult, setLocationResult] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [reportError, setReportError] = useState("");
   const [reportLoading, setReportLoading] = useState(false);
   const [reportRevision, setReportRevision] = useState(0);
   const refreshReport = () => setReportRevision((revision) => revision + 1);
@@ -114,11 +119,12 @@ export function BackupPanel({
     if (tab !== "sources" || sourceId == null) return;
     let current = true;
     setReportLoading(true);
+    setReportError("");
     setSourceReport(null);
     api
       .backupSourceReport(sourceId)
       .then((result) => { if (current) setSourceReport(result); })
-      .catch((error) => { if (current) notify(String(error), "error"); })
+      .catch((error) => { if (current) setReportError(String(error)); })
       .finally(() => { if (current) setReportLoading(false); });
     return () => { current = false; };
   }, [tab, sourceId, reportRevision, notify]);
@@ -163,32 +169,36 @@ export function BackupPanel({
       const added = await api.addBackupSource(newName, newPath);
       setSources((list) => [...list.filter((item) => item.id !== added.id), added]);
       setSourceId(added.id);
+      setLocationResult("");
+      setAdding(false);
+      refreshReport();
       setNewName("");
       setNewPath("");
       setTab("sources");
-      notify(`已添加备份源「${added.name}」`);
+      notify(`已添加备份位置「${added.name}」`);
     } catch (error) {
       notify(String(error), "error");
     }
   };
 
   const pickSourcePath = async () => {
-    const picked = await open({ directory: true, multiple: false, title: "选择备份源目录" });
+    const picked = await open({ directory: true, multiple: false, title: "选择备份目录" });
     if (typeof picked === "string") setNewPath(picked);
   };
 
   const removeSource = async (source: BackupSource) => {
     const ok = await confirm(
-      `移除备份源「${source.name}」的登记？\n\n只删除 RepoLoom 里的记录，磁盘上的仓库和远端配置都会保留。`,
-      { title: "移除备份源", kind: "warning", okLabel: "移除", cancelLabel: "取消" },
+      `移除备份位置「${source.name}」的登记？\n\n只删除 RepoLoom 里的记录，磁盘上的仓库和远端配置都会保留。`,
+      { title: "移除备份位置", kind: "warning", okLabel: "移除", cancelLabel: "取消" },
     );
     if (!ok) return;
     try {
       await api.removeBackupSource(source.id);
+      setLocationResult("");
       const list = sources.filter((item) => item.id !== source.id);
       setSources(list);
       if (sourceId === source.id) setSourceId(list[0]?.id ?? null);
-      notify("已移除备份源登记");
+      notify("已移除备份位置登记");
     } catch (error) {
       notify(String(error), "error");
     }
@@ -213,7 +223,7 @@ export function BackupPanel({
 
   const runBackup = async () => {
     if (sourceId == null) {
-      notify("先添加并选择一个备份源", "error");
+      notify("先添加并选择一个备份位置", "error");
       return;
     }
     if (selected.length === 0) {
@@ -221,7 +231,7 @@ export function BackupPanel({
       return;
     }
     if (!currentSource || !remoteName.trim()) {
-      notify("请选择备份源并填写远端名称", "error");
+      notify("请选择备份位置并填写远端名称", "error");
       return;
     }
     const { request, confirmation } = prepareBackup({
@@ -267,28 +277,15 @@ export function BackupPanel({
     }
   };
 
-  const adoptSourceRepo = async (path: string) => {
-    try {
-      const added = await onIndexPath(path);
-      if (added > 0) notify("已加入监控索引");
-      refreshReport();
-    } catch (error) {
-      notify(String(error), "error");
-    }
-  };
-
-  const cloneSourceRepo = async (path: string) => {
-    if (sourceId == null) return;
-    const parent = await open({ directory: true, multiple: false, title: "选择克隆到哪个目录" });
-    if (typeof parent !== "string") return;
-    try {
-      const cloned = await api.cloneFromSource(sourceId, path, parent);
-      notify(`已克隆到 ${shortenPath(cloned, home)}`);
-      await onIndexPath(cloned);
-      refreshReport();
-    } catch (error) {
-      notify(String(error), "error");
-    }
+  const locationDone = (message: string) => {
+    setLocationResult(message);
+    onChanged();
+    refreshReport();
+    api.listBackupRepos().then((items) => {
+      setRepos(items);
+      const ids = new Set(items.map(repo => repo.id));
+      setChecked(current => new Set([...current].filter(id => ids.has(id))));
+    }).catch(error => notify(String(error), "error"));
   };
 
   const startServer = async () => {
@@ -304,8 +301,8 @@ export function BackupPanel({
     if (!loopback || allowWrite) {
       const reach = loopback ? "本机其他进程或用户" : "同一网络内任何人";
       const message = allowWrite
-        ? `即将把 Git 服务监听在 ${serverBind}，并允许 push。\n\ngit:// 没有认证，${reach}都能向所选备份源中的 bare 仓库推送或改写内容。\n\n确定要开放写权限吗？`
-        : `即将把 Git 服务监听在 ${serverBind}。\n\ngit:// 没有认证，${reach}都能读取所选备份源中的 bare 仓库。\n\n确定要开放非回环地址访问吗？`;
+        ? `即将把 Git 服务监听在 ${serverBind}，并允许 push。\n\ngit:// 没有认证，${reach}都能向所选备份位置前三层中的裸仓库推送或改写内容。\n\n确定要开放写权限吗？`
+        : `即将把 Git 服务监听在 ${serverBind}。\n\ngit:// 没有认证，${reach}都能读取所选备份位置前三层中的裸仓库。\n\n确定要开放非回环地址访问吗？`;
       const ok = await confirm(message, {
         title: allowWrite ? "开放 Git 写权限" : "开放局域网访问",
         kind: "warning",
@@ -352,7 +349,7 @@ export function BackupPanel({
 
   return (
     <>
-      <div className="modal-backdrop" onClick={running ? undefined : onClose} />
+      <div className="modal-backdrop" onClick={running || locationBusy ? undefined : onClose} />
       <div className="modal backup-modal" role="dialog" aria-modal="true" aria-label="备份与 Git 服务">
         <header className="modal-head">
           <div className="backup-head">
@@ -364,7 +361,12 @@ export function BackupPanel({
               <p>将已提交的分支和标签备份到本地磁盘或已挂载的网络盘</p>
             </div>
           </div>
-          <button className="icon-btn close" onClick={onClose} disabled={running} title="关闭">
+          <button
+            className="icon-btn close"
+            onClick={onClose}
+            disabled={running || locationBusy}
+            title="关闭"
+          >
             <Icon name="close" size={16} />
           </button>
         </header>
@@ -373,7 +375,7 @@ export function BackupPanel({
           {(
             [
               ["backup", "批量备份"],
-              ["sources", "备份源"],
+              ["sources", "备份位置"],
               ["server", "Git 服务"],
             ] as Array<[Tab, string]>
           ).map(([value, label]) => (
@@ -381,7 +383,7 @@ export function BackupPanel({
               key={value}
               className={tab === value ? "backup-tab active" : "backup-tab"}
               onClick={() => setTab(value)}
-              disabled={running}
+              disabled={running || locationBusy}
             >
               {label}
             </button>
@@ -393,13 +395,13 @@ export function BackupPanel({
             <section className="backup-section">
               <div className="backup-grid backup-config">
                 <label className="field">
-                  <span>备份源</span>
+                  <span>备份位置</span>
                   <select
                     value={sourceId ?? ""}
                     onChange={(event) => setSourceId(Number(event.target.value))}
                     disabled={running || sources.length === 0}
                   >
-                    {sources.length === 0 && <option value="">还没有备份源</option>}
+                    {sources.length === 0 && <option value="">还没有备份位置</option>}
                     {sources.map((source) => (
                       <option key={source.id} value={source.id}>
                         {source.name}
@@ -418,7 +420,12 @@ export function BackupPanel({
                 </label>
                 <div className="field">
                   <span>目标类型</span>
-                  <div className="backup-kind" role="radiogroup" aria-label="目标类型" aria-describedby="backup-kind-note">
+                  <div
+                    className="backup-kind"
+                    role="radiogroup"
+                    aria-label="目标类型"
+                    aria-describedby="backup-kind-note"
+                  >
                     {(["bare", "worktree"] as const).map((kind) => (
                       <label key={kind}>
                         <input
@@ -454,7 +461,7 @@ export function BackupPanel({
               {sources.length === 0 && (
                 <button className="ghost tiny" onClick={() => setTab("sources")}>
                   <Icon name="plus" size={13} />
-                  先添加备份源
+                  先添加备份位置
                 </button>
               )}
             </section>
@@ -487,7 +494,11 @@ export function BackupPanel({
                   >
                     {query.trim() ? "只选匹配项" : "全选"}
                   </button>
-                  <button className="ghost tiny" onClick={() => setChecked(new Set())} disabled={running}>
+                  <button
+                    className="ghost tiny"
+                    onClick={() => setChecked(new Set())}
+                    disabled={running}
+                  >
                     清空
                   </button>
                 </div>
@@ -495,7 +506,9 @@ export function BackupPanel({
               <div className="backup-repo-list" key={offset + ":" + query}>
                 {loading && <p className="settings-note">正在读取仓库…</p>}
                 {!loading && repos.length === 0 && <p className="settings-note">没有在管仓库。</p>}
-                {repos.length > 0 && filtered.length === 0 && <p className="settings-note">没有符合条件的仓库。</p>}
+                {repos.length > 0 && filtered.length === 0 && (
+                  <p className="settings-note">没有符合条件的仓库。</p>
+                )}
                 {filtered.slice(offset, offset + PAGE_SIZE).map((repo) => (
                   <label key={repo.id} className="backup-repo-row">
                     <input
@@ -572,7 +585,7 @@ export function BackupPanel({
                   />
                   <span>
                     复用已有同名远端
-                    <small>仅限所选备份源内的单一本地地址</small>
+                    <small>仅限所选备份位置内的单一本地地址</small>
                   </span>
                 </label>
                 {!worktree && (
@@ -624,7 +637,9 @@ export function BackupPanel({
                     <span className={progress.status}>{progress.repoName}</span>
                   </div>
                   <div className="backup-bar">
-                    <span style={{ width: `${(progress.index / Math.max(1, progress.total)) * 100}%` }} />
+                    <span
+                      style={{ width: `${(progress.index / Math.max(1, progress.total)) * 100}%` }}
+                    />
                   </div>
                   <p className="settings-note">{progress.message}</p>
                 </div>
@@ -637,146 +652,123 @@ export function BackupPanel({
 
         {tab === "sources" && (
           <div className="modal-body backup-body">
-            <section className="backup-section">
-              <header className="backup-section-head">
-                <span>添加备份源</span>
-              </header>
-              <div className="backup-grid">
-                <label className="field">
-                  <span>名称</span>
-                  <input
-                    value={newName}
-                    onChange={(event) => setNewName(event.target.value)}
-                    placeholder="例如 Seafile / 移动硬盘"
-                    spellCheck={false}
-                  />
-                </label>
-                <label className="field">
-                  <span>目录</span>
-                  <div className="path-picker">
+            {(!sources.length || adding) && (
+              <section className="backup-section" inert={locationBusy}>
+                <header className="backup-section-head">
+                  <span>添加备份位置</span>
+                  {!!sources.length && (
+                    <button className="ghost tiny" onClick={() => setAdding(false)}>
+                      取消
+                    </button>
+                  )}
+                </header>
+                <div className="backup-grid">
+                  <label className="field">
+                    <span>名称</span>
                     <input
-                      value={newPath}
-                      onChange={(event) => setNewPath(event.target.value)}
-                      placeholder="本地目录或挂载的网络盘"
+                      value={newName}
+                      onChange={(event) => setNewName(event.target.value)}
+                      placeholder="例如 Seafile / 移动硬盘"
                       spellCheck={false}
                     />
-                    <button className="ghost tiny" onClick={() => void pickSourcePath()}>
-                      选择
-                    </button>
+                  </label>
+                  <label className="field">
+                    <span>目录</span>
+                    <div className="path-picker">
+                      <input
+                        value={newPath}
+                        onChange={(event) => setNewPath(event.target.value)}
+                        placeholder="本地目录或挂载的网络盘"
+                        spellCheck={false}
+                      />
+                      <button className="ghost tiny" onClick={() => void pickSourcePath()}>
+                        选择
+                      </button>
+                    </div>
+                  </label>
+                </div>
+                <div className="backup-inline">
+                  <button className="primary" onClick={() => void addSource()}>
+                    <Icon name="plus" size={14} />
+                    添加备份位置
+                  </button>
+                  <span className="settings-note">添加时只读核对仓库，不会创建清单或更改远端。</span>
+                </div>
+              </section>
+            )}
+            {sources.length > 0 && !adding && (
+              <section className="backup-section" inert={locationBusy}>
+                <header className="backup-section-head">
+                  <div>
+                    <span>已登记的位置</span>
+                    <span className="count">{sources.length}</span>
                   </div>
-                </label>
-              </div>
-              <div className="backup-inline">
-                <button className="primary" onClick={() => void addSource()}>
-                  <Icon name="plus" size={14} />
-                  添加备份源
-                </button>
-                <span className="settings-note">添加时会做一次写入探测。</span>
-              </div>
-            </section>
-
-            <section className="backup-section">
-              <header className="backup-section-head">
-                <span>已登记的源</span>
-                <span className="count">{sources.length}</span>
-              </header>
-              {sources.length === 0 && <p className="settings-note">还没有备份源。</p>}
-              {sources.length > 0 && (
+                  <button className="ghost tiny" onClick={() => setAdding(true)}>
+                    <Icon name="plus" size={13} />
+                    添加位置
+                  </button>
+                </header>
                 <ul className="source-list">
                   {sources.map((source) => (
                     <li key={source.id}>
                       <button
                         className={source.id === sourceId ? "source-main active" : "source-main"}
-                        onClick={() => setSourceId(source.id)}
+                        onClick={() => {
+                          setSourceId(source.id);
+                          setLocationResult("");
+                        }}
                       >
                         <span className="source-name">{source.name}</span>
                         <span className="source-path" title={source.path}>
                           {shortenPath(source.path, home)}
                         </span>
                       </button>
-                      <button
-                        className="ghost tiny danger"
-                        onClick={() => void removeSource(source)}
-                      >
+                      <button className="ghost tiny danger" onClick={() => void removeSource(source)}>
                         移除
                       </button>
                     </li>
                   ))}
                 </ul>
-              )}
-            </section>
-
-            {currentSource && (
-              <section className="backup-section">
-                <header className="backup-section-head">
-                  <div>
-                    <span>{currentSource.name} 的关系</span>
-                    {sourceReport && (
-                      <span className="count">
-                        {sourceReport.matched} 已匹配 · {sourceReport.unmatched} 未监控
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    className="ghost tiny"
-                    onClick={refreshReport}
-                    disabled={reportLoading}
-                  >
-                    <Icon name="refresh" size={12} />
-                    {reportLoading ? "检查中…" : "重新检查"}
-                  </button>
-                </header>
-                {sourceReport && (
-                  <p className="settings-note">
-                    该备份源内共 {sourceReport.repos.length} 个仓库，另有 {sourceReport.monitoredWithoutSource} 个在管仓库未关联此备份源。
-                  </p>
-                )}
-                {sourceReport && sourceReport.repos.length > 0 && (
-                  <BackupRows items={sourceReport.repos} className="source-repo-list">
-                    {(item) => (
-                      <div key={item.path} className="source-repo">
-                        <span className={`backup-dot ${item.matchedRepoId ? "ok" : "skip"}`} />
-                        <div className="source-repo-main">
-                          <span className="backup-result-name">{item.name}</span>
-                          <span className="backup-result-target" title={item.path}>
-                            {shortenPath(item.path, home)}
-                          </span>
-                          <span className="settings-note">
-                            {backupTargetLabels[item.bare ? "bare" : "worktree"]}
-                            {item.branch && ` · ${item.branch}`}
-                            {item.matchedRepoPath
-                              ? ` · 已监控：${shortenPath(item.matchedRepoPath, home)}`
-                              : " · 监控列表中没有对应仓库"}
-                          </span>
-                          {!item.bare && <ReceiveSetting sourceId={sourceReport.source.id} path={item.path} />}
-                        </div>
-                        <div className="backup-inline">
-                          {!item.matchedRepoId && !item.bare && (
-                            <button
-                              className="ghost tiny"
-                              onClick={() => void adoptSourceRepo(item.path)}
-                            >
-                              加入索引
-                            </button>
-                          )}
-                          <button
-                            className="ghost tiny"
-                            title="克隆已提交的内容到新目录"
-                            onClick={() => void cloneSourceRepo(item.path)}
-                          >
-                            克隆
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </BackupRows>
-                )}
-                {!sourceReport && !reportLoading && (
-                  <p className="settings-note">
-                    点击“重新检查”核对备份源内各仓库与监控仓库的远端关系。
-                  </p>
-                )}
               </section>
+            )}
+            {!adding && currentSource && (
+              <>
+                {locationResult && (
+                  <div role="status" className="catalog-result">
+                    <span>{locationResult}</span>
+                    <button
+                      className="icon-btn"
+                      aria-label="关闭操作结果"
+                      onClick={() => setLocationResult("")}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  </div>
+                )}
+                {reportLoading && <p className="settings-note">正在对照备份位置和本地仓库…</p>}
+                {reportError && (
+                  <div className="catalog-result">
+                    <span className="catalog-error">{reportError}</span>
+                    <button className="ghost tiny" onClick={refreshReport}>
+                      重新检查
+                    </button>
+                  </div>
+                )}
+                {sourceReport && sourceReport.source.id === sourceId && (
+                  <BackupCatalog
+                    key={sourceId}
+                    report={sourceReport}
+                    home={home}
+                    busy={locationBusy}
+                    setBusy={setLocationBusy}
+                    notify={notify}
+                    serverRunning={!!server?.running}
+                    refresh={refreshReport}
+                    onDone={locationDone}
+                    onIndexPath={onIndexPath}
+                  />
+                )}
+              </>
             )}
           </div>
         )}
@@ -799,13 +791,13 @@ export function BackupPanel({
                   />
                 </label>
                 <label className="field">
-                  <span>备份源</span>
+                  <span>备份位置</span>
                   <select
                     value={sourceId ?? ""}
                     onChange={(event) => setSourceId(Number(event.target.value))}
                     disabled={server?.running}
                   >
-                    {sources.length === 0 && <option value="">还没有备份源</option>}
+                    {sources.length === 0 && <option value="">还没有备份位置</option>}
                     {sources.map((source) => (
                       <option key={source.id} value={source.id}>
                         {source.name}
@@ -847,7 +839,7 @@ export function BackupPanel({
                 </span>
               </label>
               <p className="settings-note">
-                服务仅共享启动时发现的裸仓库。新增裸仓库后请重启服务，带工作区的仓库仅在本地使用。
+                服务只共享启动时在所选位置及下方三层内发现的裸仓库。新建或转换后，请重新检查共享列表。
               </p>
               <div className="backup-inline">
                 {!server?.running ? (
@@ -870,8 +862,7 @@ export function BackupPanel({
                 )}
                 {server?.running && (
                   <span className="settings-note">
-                    {server.name} · {server.bind}:{server.port} ·{" "}
-                    {server.allowWrite ? "可读写" : "只读"}
+                    {server.name} · {server.bind}:{server.port} · {server.allowWrite ? "可读写" : "只读"}
                   </span>
                 )}
               </div>
@@ -921,7 +912,9 @@ export function BackupPanel({
                 <button
                   className="primary"
                   onClick={() => void runBackup()}
-                  disabled={running || loading || !currentSource || !remoteName.trim() || selected.length === 0}
+                  disabled={
+                    running || loading || !currentSource || !remoteName.trim() || selected.length === 0
+                  }
                 >
                   <Icon name="backup" size={15} />
                   {running ? "备份中…" : `开始备份 · ${selected.length}`}
@@ -930,8 +923,8 @@ export function BackupPanel({
             </>
           ) : (
             <>
-              <span>移除备份源登记会保留磁盘上的仓库和远端设置</span>
-              <button className="ghost tiny" onClick={onClose}>
+              <span>移除登记会保留磁盘上的仓库、清单和远端设置</span>
+              <button className="ghost tiny" onClick={onClose} disabled={locationBusy}>
                 关闭
               </button>
             </>
