@@ -23,6 +23,7 @@ interface SidebarProps {
   resetting: boolean;
   onResetData: () => void;
   onGithub: () => void;
+  unread: number;
 }
 
 function progressText(progress: ScanProgress | null, home: string): string {
@@ -56,6 +57,7 @@ export function Sidebar({
   resetting,
   onResetData,
   onGithub,
+  unread,
 }: SidebarProps) {
   const percent =
     scanning && progress && progress.total > 0
@@ -90,9 +92,10 @@ export function Sidebar({
         </button>
       </div>
 
-      <button className="gh-switch" onClick={onGithub} disabled={resetting}>
+      <button className="gh-switch" aria-label="GitHub 工作台" onClick={onGithub} disabled={resetting}>
         <Icon name="github" size={17} />
         <span>GitHub 工作台</span>
+        {unread > 0 && <small className="gh-unread" title="关注动态未读">{unread}</small>}
         <Icon name="chevron" size={14} />
       </button>
 

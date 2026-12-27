@@ -14,27 +14,20 @@ interface Props {
   open: (dialog: ActionDialog) => void;
   local: (id: number) => void;
   actions: () => void;
+  watch: () => void;
+  review: (item: Archive) => void;
 }
 
 function ArchiveItem({
   item,
   hub,
-  open,
+  review,
   home,
-}: { item: Archive } & Pick<Props, "hub" | "open" | "home">) {
+}: { item: Archive } & Pick<Props, "hub" | "review" | "home">) {
   const changed = item.sha !== item.latest;
   const historical =
     changed &&
     hub.data?.archives.some((a) => a.exists && a.sourceId === item.sourceId && a.sha === item.latest);
-  const checked = async () => {
-    const preview = await hub.run(
-      { action: "checkArchive", path: item.path },
-      { guest: !item.authenticated, label: "正在核对默认分支 SHA" },
-    );
-    if (!preview) return;
-    if (preview.base === preview.head) hub.say("上游 SHA 与本地记录相同，无需下载");
-    else open({ kind: "diff", archive: item, preview });
-  };
   const forget = async () => {
     if (
       await hub.ask(
@@ -88,7 +81,7 @@ function ArchiveItem({
           <button
             className="ghost tiny"
             disabled={hub.busy || !item.exists}
-            onClick={() => void checked()}
+            onClick={() => review(item)}
           >
             <Icon name="refresh" size={13} />
             {changed ? "查看更新差异" : "检查更新"}
@@ -158,7 +151,7 @@ function CopyItem({ item, hub, open }: { item: PrivateCopy } & Pick<Props, "hub"
   );
 }
 
-export function EntryDetails({ row, hub, home, tab, open, local, actions }: Props) {
+export function EntryDetails({ row, hub, home, tab, open, local, actions, watch, review }: Props) {
   const { account, starsSynced } = hub.data!;
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [compare, setCompare] = useState<Comparison | null>(null);
@@ -299,6 +292,14 @@ export function EntryDetails({ row, hub, home, tab, open, local, actions }: Prop
           <Icon name="lock" size={14} />
           {row.pin ? "编辑收藏" : "隐秘 Star"}
         </button>
+        <button className="ghost" disabled={busy} onClick={watch}>
+          <Icon name="bell" size={14} />
+          {hub.data!.activity.watches.some(
+            (w) => w.kind === "repo" && w.name.toLowerCase() === name.toLowerCase(),
+          )
+            ? "查看关注"
+            : "关注仓库"}
+        </button>
       </div>
       <div className="gh-actions">
         <button className="gh-text" onClick={() => void inspect()} disabled={busy}>
@@ -378,7 +379,7 @@ export function EntryDetails({ row, hub, home, tab, open, local, actions }: Prop
         <CopyItem key={c.targetId} item={c} hub={hub} open={open} />
       ))}
       {row.archives.map((a) => (
-        <ArchiveItem key={a.path} item={a} hub={hub} open={open} home={home} />
+        <ArchiveItem key={a.path} item={a} hub={hub} review={review} home={home} />
       ))}
       {row.links.map((link) => (
         <section key={link.id} className="gh-asset">

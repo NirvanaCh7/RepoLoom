@@ -9,6 +9,8 @@ interface IconProps {
 export type IconName =
   | "search"
   | "github"
+  | "bell"
+  | "inbox"
   | "lock"
   | "download"
   | "bill"
@@ -38,6 +40,8 @@ export type IconName =
   | "server";
 
 const PATHS: Record<IconName, ReactElement> = {
+  bell: <path d="M6 9a6 6 0 0 1 12 0v4l2 4H4l2-4zM10 20a2.5 2.5 0 0 0 4 0" />,
+  inbox: <path d="M3 13l3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h5l1.5 3h5l1.5-3h5" />,
   github: (
     <path d="M9 21.5v-3.7c0-1 .3-1.6.8-2-3.1-.3-6.3-1.5-6.3-6.6 0-1.5.5-2.7 1.4-3.7-.2-.5-.6-1.9.2-3.5 0 0 1.2-.3 4 1.4A14 14 0 0 1 12 3a14 14 0 0 1 2.9.4c2.8-1.7 4-1.4 4-1.4.8 1.6.4 3 .2 3.5.9 1 1.4 2.2 1.4 3.7 0 5.1-3.2 6.3-6.3 6.6.5.4.8 1 .8 2v3.7M9 19c-3 1-4-.6-4.8-1.9-.5-.8-1.2-1.2-2-1.3" />
   ),

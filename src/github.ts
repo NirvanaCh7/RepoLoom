@@ -1,4 +1,14 @@
-export type Tab = "pins" | "saved" | "links" | "repos" | "forks" | "stars" | "billing";
+import type { ActivityData, WatchSpec, WatchSummary } from "./activity";
+export type Tab =
+  | "pins"
+  | "saved"
+  | "links"
+  | "repos"
+  | "forks"
+  | "stars"
+  | "billing"
+  | "feed"
+  | "related";
 export type Sort = "default" | "name" | "updated" | "stars";
 export interface Account {
   id: number;
@@ -31,6 +41,8 @@ export interface Link {
   name: string;
   path: string;
   clonedAt: number | null;
+  localBranch: string | null;
+  localHead: string | null;
   sourceId: number | null;
   branch: string | null;
   license: string | null;
@@ -173,6 +185,8 @@ export interface LocalLfs {
 }
 export interface Snapshot {
   account: Account | null;
+  activity: ActivityData;
+  searchRate: Rate;
   rate: Rate;
   guestRate: Rate;
   pins: Pin[];
@@ -205,6 +219,12 @@ export interface PublishOptions {
 }
 
 export type Request =
+  | { action: "watchStatus" | "watchTick" }
+  | { action: "follow"; spec: WatchSpec; guest: boolean }
+  | { action: "configureWatch"; id: number; spec: WatchSpec }
+  | { action: "refreshWatch"; id: number | null }
+  | { action: "unfollow" | "openActivity"; id: number }
+  | { action: "markActivity"; items: [number, number][]; unread: boolean }
   | { action: "snapshot" | "connect" | "disconnect" | "localLfs" }
   | { action: "pin"; name: string; note: string; tags: string }
   | { action: "unpin" | "inspect"; name: string }
@@ -230,6 +250,11 @@ export type Request =
 
 interface Responses {
   snapshot: Snapshot;
+  watchStatus: WatchSummary;
+  watchTick: WatchSummary;
+  follow: number;
+  openActivity: null;
+  markActivity: null;
   connect: Account;
   localLfs: LocalLfs;
   inspect: Lookup;

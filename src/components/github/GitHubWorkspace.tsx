@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { catalog, emptyEntry, filterEntries, githubSlug, restBalance } from "../../github";
-import type { Entry, Rate, Sort, Tab } from "../../github";
+import type { Archive, Entry, Rate, Snapshot, Sort, Tab } from "../../github";
 import { formatDate, hueFor, initials, timeAgo } from "../../utils";
 import { BrandMark } from "../BrandMark";
 import { Icon } from "../Icon";
@@ -10,15 +10,23 @@ import { Billing } from "./Billing";
 import { EntryDetails } from "./EntryDetails";
 import { GithubDialog } from "./GithubDialog";
 import type { ActionDialog } from "./GithubDialog";
-import { useGithub } from "./useGithub";
+import type { Hub } from "./useGithub";
+import { ActivityPanel } from "./ActivityPanel";
+import { WatchDialog } from "./WatchDialog";
+import type { WatchDraft } from "./WatchDialog";
+import { managedRows, scopes, unreadCount, matchWatch } from "../../activity";
+import type { Scope } from "../../activity";
 import "./github.css";
 
 interface Props {
+  hub: Hub;
   home: string;
   initialName: string;
   onBack: (id?: number) => void;
 }
 const titles: Record<Tab, [string, IconName, string]> = {
+  feed: ["关注动态", "bell", "仓库、Issue 和 PR 的本机关注"],
+  related: ["与我相关", "inbox", "与你相关的 Issue 和 PR"],
   pins: ["隐秘 Star", "lock", "收藏、标签和备注仅保存在这台设备上"],
   saved: ["隐秘 Fork", "download", "本地克隆、源码 ZIP 和独立私有副本"],
   links: ["关联本地", "folder", "按主远端匹配已索引的 GitHub 仓库"],
@@ -131,22 +139,9 @@ function Row({
   );
 }
 
-export function GitHubWorkspace({ home, initialName, onBack }: Props) {
-  const hub = useGithub();
-  const { data, busy } = hub;
-  const [tab, setTab] = useState<Tab>(initialName ? "links" : "pins");
-  const [search, setSearch] = useState(initialName);
-  const [sort, setSort] = useState<Sort>("default");
-  const [picked, setPicked] = useState(initialName.toLowerCase());
-  const [dialog, setDialog] = useState<ActionDialog | null>(null);
-  const [page, setPage] = useState(0);
-  const [actionsRepo, setActionsRepo] = useState("");
-  const lists = useMemo(() => (data ? catalog(data) : null), [data]);
-  const rows = useMemo(
-    () => (tab === "billing" || !lists ? [] : filterEntries(lists[tab], search, sort)),
-    [tab, lists, search, sort],
-  );
-  if (!data || !lists)
+export function GitHubWorkspace(props: Props) {
+  const { hub, onBack } = props;
+  if (!hub.data)
     return (
       <div className="app gh-loading">
         <ActivityNotice hub={hub} />
@@ -164,7 +159,43 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
         )}
       </div>
     );
+  return <LoadedWorkspace {...props} data={hub.data} />;
+}
+
+function LoadedWorkspace({ home, initialName, onBack, hub, data }: Props & { data: Snapshot }) {
+  const { busy } = hub;
+  const [tab, setTab] = useState<Tab>(() =>
+    initialName
+      ? "links"
+      : unreadCount(data.activity, false)
+        ? "feed"
+        : unreadCount(data.activity, true)
+          ? "related"
+          : "pins",
+  );
+  const [search, setSearch] = useState(initialName);
+  const [sort, setSort] = useState<Sort>("default");
+  const [picked, setPicked] = useState(initialName.toLowerCase());
+  const [dialog, setDialog] = useState<ActionDialog | null>(null);
+  const [page, setPage] = useState(0);
+  const [actionsRepo, setActionsRepo] = useState("");
+  const [watchDraft, setWatchDraft] = useState<WatchDraft | null>(null);
+  const [focus, setFocus] = useState(0);
+  const [scope, setScope] = useState<Scope>("all");
+  const lists = useMemo(() => catalog(data), [data]);
+  const rows = useMemo(
+    () =>
+      tab === "billing" || tab === "feed" || tab === "related"
+        ? []
+        : filterEntries(managedRows(lists[tab], scope, data.activity.watches), search, sort),
+    [tab, lists, search, sort, data, scope],
+  );
   const { account, rate } = data;
+  const activity = data.activity;
+  const openWatch = (d: WatchDraft) => {
+    hub.clear();
+    setWatchDraft(d);
+  };
   const kind = tab === "stars" ? "stars" : tab === "repos" || tab === "forks" ? "repos" : null;
   const synced = kind === "stars" ? data.starsSynced : data.reposSynced;
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -180,6 +211,8 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
     visible.find((e) => e.name.toLowerCase() === (picked || exact?.toLowerCase())) ??
     visible[0];
   const select = (next: Tab, name = "") => {
+    setFocus(0);
+    setScope("all");
     setTab(next);
     setPicked(name.toLowerCase());
     setSearch("");
@@ -190,6 +223,15 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
   const open = (value: ActionDialog) => {
     hub.clear();
     setDialog(value);
+  };
+  const review = async (item: Archive) => {
+    const preview = await hub.run(
+      { action: "checkArchive", path: item.path },
+      { guest: !item.authenticated, label: "正在核对默认分支 SHA" },
+    );
+    if (!preview) return;
+    if (preview.base === preview.head) hub.say("上游 SHA 与本地记录相同，无需下载");
+    else open({ kind: "diff", archive: item, preview });
   };
   const connect = async () => {
     const result = await hub.run({ action: "connect" }, { label: "正在读取本机 GitHub 凭据" });
@@ -202,7 +244,7 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
     if (
       !(await hub.ask(
         "断开 GitHub 连接",
-        "清除本机的账号列表缓存和在线账单缓存。保留隐秘 Star、克隆、私有副本关联及导入报告，不退出 gh。",
+        "清除本机的账号列表缓存和在线账单缓存。账号关注和动态会保留并暂停检查，匿名关注照常运行。保留隐秘 Star、克隆、私有副本关联及导入报告，不退出 gh。",
         "断开连接",
       ))
     )
@@ -229,10 +271,16 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
       >
         <Icon name={titles[key][1]} size={17} />
         <span>{titles[key][0]}</span>
-        {key !== "billing" && (
-          <small>
-            {!account && ["repos", "stars", "forks"].includes(key) ? "—" : lists![key].length}
-          </small>
+        {key === "feed" || key === "related" ? (
+          unreadCount(activity, key === "related") > 0 ? (
+            <small className="gh-unread">{unreadCount(activity, key === "related")}</small>
+          ) : null
+        ) : (
+          key !== "billing" && (
+            <small>
+              {!account && ["repos", "stars", "forks"].includes(key) ? "—" : lists[key].length}
+            </small>
+          )
         )}
       </button>
     ));
@@ -254,9 +302,9 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
         </button>
         <nav aria-label="GitHub 导航">
           <h3>本机</h3>
-          {navigation(["pins", "saved", "links"])}
+          {navigation(["pins", "saved", "links", "feed"])}
           <h3>GitHub</h3>
-          {navigation(["stars", "repos", "forks", "billing"])}
+          {navigation(["related", "stars", "repos", "forks", "billing"])}
         </nav>
         <div className="gh-account">
           <div className="gh-user">
@@ -292,183 +340,245 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
         </div>
       </aside>
       <main className="gh-main">
-        <header className="gh-top">
-          <div>
-            <h1>{titles[tab][0]}</h1>
-            <p>
-              {titles[tab][2]}
-              {kind && synced ? " · " + timeAgo(synced) + "刷新" : ""}
-            </p>
-          </div>
-          {kind ? (
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() => (account ? refresh() : void connect())}
-            >
-              <Icon name={account ? "refresh" : "github"} size={16} />
-              {!account ? "连接 GitHub" : kind === "stars" ? "刷新 Star" : "刷新仓库"}
-            </button>
-          ) : (
-            tab !== "billing" && (
-              <button className="primary" disabled={busy} onClick={add}>
-                <Icon name="plus" />
-                {tab === "saved" ? "保存源码" : "添加隐秘 Star"}
-              </button>
-            )
-          )}
-        </header>
-        {!dialog && <ActivityNotice hub={hub} />}
-        {tab === "billing" ? (
-          <Billing key={account?.id ?? "guest"} hub={hub} home={home} actionsRepo={actionsRepo} />
+        {tab === "feed" || tab === "related" ? (
+          <ActivityPanel
+            key={[tab, focus, account?.id].join(":")}
+            hub={hub}
+            related={tab === "related"}
+            draft={openWatch}
+            initial={focus}
+            dialogOpen={!!watchDraft || !!dialog}
+            review={review}
+            local={onBack}
+            connect={() => void connect()}
+            inspect={(name) => {
+              select("links", name);
+              setSearch(name);
+              hub.clear();
+            }}
+          />
         ) : (
           <>
-            <div className="gh-controls">
-              <div className="gh-search">
-                <Icon name="search" />
-                <input
-                  type="text"
-                  value={search}
-                  placeholder="搜索列表、标签或输入 owner/repo、GitHub 地址"
-                  aria-label="搜索仓库或输入地址"
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                    setPicked("");
-                    setPage(0);
-                  }}
-                />
-                {search && (
-                  <button
-                    aria-label="清空搜索"
-                    className="gh-icon"
-                    onClick={() => {
-                      setSearch("");
+            <header className="gh-top">
+              <div>
+                <h1>{titles[tab][0]}</h1>
+                <p>
+                  {titles[tab][2]}
+                  {kind && synced ? " · " + timeAgo(synced) + "刷新" : ""}
+                </p>
+              </div>
+              {kind ? (
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => (account ? refresh() : void connect())}
+                >
+                  <Icon name={account ? "refresh" : "github"} size={16} />
+                  {!account ? "连接 GitHub" : kind === "stars" ? "刷新 Star" : "刷新仓库"}
+                </button>
+              ) : (
+                tab !== "billing" && (
+                  <button className="primary" disabled={busy} onClick={add}>
+                    <Icon name="plus" />
+                    {tab === "saved" ? "保存源码" : "添加隐秘 Star"}
+                  </button>
+                )
+              )}
+            </header>
+            {!dialog && !watchDraft && <ActivityNotice hub={hub} />}
+            {tab === "billing" ? (
+              <Billing key={account?.id ?? "guest"} hub={hub} home={home} actionsRepo={actionsRepo} />
+            ) : (
+              <>
+                <div className="gh-controls">
+                  <div className="gh-search">
+                    <Icon name="search" />
+                    <input
+                      type="text"
+                      value={search}
+                      placeholder="搜索列表、标签或输入 owner/repo、GitHub 地址"
+                      aria-label="搜索仓库或输入地址"
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setPicked("");
+                        setPage(0);
+                      }}
+                    />
+                    {search && (
+                      <button
+                        aria-label="清空搜索"
+                        className="gh-icon"
+                        onClick={() => {
+                          setSearch("");
+                          setPage(0);
+                        }}
+                      >
+                        <Icon name="close" size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {(tab === "repos" || tab === "stars") && (
+                    <select
+                      aria-label="仓库筛选"
+                      value={scope}
+                      onChange={(e) => {
+                        setScope(e.target.value as Scope);
+                        setPage(0);
+                        setPicked("");
+                      }}
+                    >
+                      {Object.entries(scopes).map(([key, title]) => (
+                        <option value={key} key={key}>
+                          {title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <select
+                    value={sort}
+                    aria-label="仓库排序"
+                    onChange={(e) => {
+                      setSort(e.target.value as Sort);
                       setPage(0);
+                      setPicked("");
                     }}
                   >
-                    <Icon name="close" size={14} />
-                  </button>
-                )}
-              </div>
-              <select
-                value={sort}
-                aria-label="仓库排序"
-                onChange={(e) => {
-                  setSort(e.target.value as Sort);
-                  setPage(0);
-                  setPicked("");
-                }}
-              >
-                <option value="default">默认排序</option>
-                <option value="name">仓库名称</option>
-                <option value="updated">最近推送</option>
-                <option value="stars">Star 数量</option>
-              </select>
-            </div>
-            {!selected ? (
-              <div className="gh-empty">
-                <span>
-                  <Icon name={titles[tab][1]} size={30} />
-                </span>
-                <h2>
-                  {search
-                    ? "没有找到匹配项"
-                    : kind
-                      ? !account
-                        ? "连接账号以管理 GitHub 仓库"
-                        : synced
-                          ? "列表中暂时没有仓库"
-                          : "尚未刷新列表"
-                      : tab === "saved"
-                        ? "保存一份源码到本机"
-                        : tab === "links"
-                          ? "尚无已关联的 GitHub 仓库"
-                          : "把感兴趣的仓库留在本机"}
-                </h2>
-                <p>
-                  {search
-                    ? "试试输入 owner/repo，或粘贴完整 GitHub 仓库地址"
-                    : kind
-                      ? "只有在你点击刷新时才获取仓库列表。"
-                      : tab === "links"
-                        ? "扫描以 GitHub 为主远端的本地仓库后，会在此关联。"
-                        : tab === "saved"
-                          ? "克隆完整 Git 仓库或下载带 SHA 的 ZIP。需要时再推到独立私有仓库。"
-                          : "无需账号，直接粘贴 GitHub 地址，添加标签与备注。没有公开 Star 记录。"}
-                </p>
-                {search ? (
-                  <button className="ghost" onClick={() => setSearch("")}>
-                    清空搜索
-                  </button>
-                ) : !kind && tab !== "links" ? (
-                  <button className="ghost" onClick={add} disabled={busy}>
-                    <Icon name={tab === "saved" ? "download" : "lock"} />
-                    {tab === "saved" ? "选择保存方式" : "添加第一条收藏"}
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-              <div className="gh-columns">
-                <div className="gh-list">
-                  <div className="gh-list-heading">
-                    <span>{manual ? "输入的仓库" : "仓库"}</span>
-                    <small>{manual ? "未联网" : rows.length + " 项"}</small>
-                  </div>
-                  <div
-                    className="gh-list-items"
-                    key={tab + ":" + currentPage + ":" + sort + ":" + search}
-                  >
-                    {(manual ? [manual] : visible).map((row) => (
-                      <Row
-                        key={row.name}
-                        tab={tab}
-                        row={row}
-                        active={selected === row}
-                        choose={() => setPicked(row.name.toLowerCase())}
-                      />
-                    ))}
-                  </div>
-                  {!manual && totalPages > 1 && (
-                    <footer className="gh-pagination">
-                      <button
-                        className="ghost tiny"
-                        disabled={currentPage === 0}
-                        onClick={() => setPage(currentPage - 1)}
-                      >
-                        上一页
-                      </button>
-                      <span>
-                        {currentPage + 1} / {totalPages}
-                      </span>
-                      <button
-                        className="ghost tiny"
-                        disabled={currentPage + 1 >= totalPages}
-                        onClick={() => setPage(currentPage + 1)}
-                      >
-                        下一页
-                      </button>
-                    </footer>
-                  )}
+                    <option value="default">默认排序</option>
+                    <option value="name">仓库名称</option>
+                    <option value="updated">最近推送</option>
+                    <option value="stars">Star 数量</option>
+                  </select>
                 </div>
-                <EntryDetails
-                  key={[tab, selected.name, account?.id, data.reposSynced, data.starsSynced].join(":")}
-                  hub={hub}
-                  row={selected}
-                  home={home}
-                  tab={tab}
-                  open={open}
-                  local={onBack}
-                  actions={() => {
-                    select("billing");
-                    setActionsRepo(selected.name);
-                    hub.clear();
-                  }}
-                />
-              </div>
+                {!selected ? (
+                  <div className="gh-empty">
+                    <span>
+                      <Icon name={titles[tab][1]} size={30} />
+                    </span>
+                    <h2>
+                      {search
+                        ? "没有找到匹配项"
+                        : kind
+                          ? !account
+                            ? "连接账号以管理 GitHub 仓库"
+                            : synced
+                              ? "列表中暂时没有仓库"
+                              : "尚未刷新列表"
+                          : tab === "saved"
+                            ? "保存一份源码到本机"
+                            : tab === "links"
+                              ? "尚无已关联的 GitHub 仓库"
+                              : "把感兴趣的仓库留在本机"}
+                    </h2>
+                    <p>
+                      {search
+                        ? "试试输入 owner/repo，或粘贴完整 GitHub 仓库地址"
+                        : kind
+                          ? "只有在你点击刷新时才获取仓库列表。"
+                          : tab === "links"
+                            ? "扫描以 GitHub 为主远端的本地仓库后，会在此关联。"
+                            : tab === "saved"
+                              ? "克隆完整 Git 仓库或下载带 SHA 的 ZIP。需要时再推到独立私有仓库。"
+                              : "无需账号，直接粘贴 GitHub 地址，添加标签与备注。没有公开 Star 记录。"}
+                    </p>
+                    {search ? (
+                      <button className="ghost" onClick={() => setSearch("")}>
+                        清空搜索
+                      </button>
+                    ) : !kind && tab !== "links" ? (
+                      <button className="ghost" onClick={add} disabled={busy}>
+                        <Icon name={tab === "saved" ? "download" : "lock"} />
+                        {tab === "saved" ? "选择保存方式" : "添加第一条收藏"}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="gh-columns">
+                    <div className="gh-list">
+                      <div className="gh-list-heading">
+                        <span>{manual ? "输入的仓库" : "仓库"}</span>
+                        <small>{manual ? "未联网" : rows.length + " 项"}</small>
+                      </div>
+                      <div
+                        className="gh-list-items"
+                        key={tab + ":" + currentPage + ":" + sort + ":" + search}
+                      >
+                        {(manual ? [manual] : visible).map((row) => (
+                          <Row
+                            key={row.name}
+                            tab={tab}
+                            row={row}
+                            active={selected === row}
+                            choose={() => setPicked(row.name.toLowerCase())}
+                          />
+                        ))}
+                      </div>
+                      {!manual && totalPages > 1 && (
+                        <footer className="gh-pagination">
+                          <button
+                            className="ghost tiny"
+                            disabled={currentPage === 0}
+                            onClick={() => setPage(currentPage - 1)}
+                          >
+                            上一页
+                          </button>
+                          <span>
+                            {currentPage + 1} / {totalPages}
+                          </span>
+                          <button
+                            className="ghost tiny"
+                            disabled={currentPage + 1 >= totalPages}
+                            onClick={() => setPage(currentPage + 1)}
+                          >
+                            下一页
+                          </button>
+                        </footer>
+                      )}
+                    </div>
+                    <EntryDetails
+                      key={[tab, selected.name, account?.id, data.reposSynced, data.starsSynced].join(
+                        ":",
+                      )}
+                      hub={hub}
+                      row={selected}
+                      home={home}
+                      tab={tab}
+                      open={open}
+                      local={onBack}
+                      review={review}
+                      watch={() => {
+                        const target = { kind: "repo" as const, name: selected.name, number: 0 };
+                        const track = matchWatch(activity.watches, target);
+                        if (track) {
+                          select("feed");
+                          setFocus(track.id);
+                          hub.clear();
+                        } else openWatch({ target });
+                      }}
+                      actions={() => {
+                        select("billing");
+                        setActionsRepo(selected.name);
+                        hub.clear();
+                      }}
+                    />
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
       </main>
+      {watchDraft && (
+        <WatchDialog
+          draft={watchDraft}
+          hub={hub}
+          close={() => setWatchDraft(null)}
+          show={(id, related) => {
+            setWatchDraft(null);
+            select(related ? "related" : "feed");
+            setFocus(id);
+          }}
+        />
+      )}
       {dialog && (
         <GithubDialog hub={hub} dialog={dialog} close={() => setDialog(null)} select={select} />
       )}

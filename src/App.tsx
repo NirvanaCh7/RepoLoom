@@ -13,6 +13,7 @@ import { DoctorPanel } from "./components/DoctorPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { BackupPanel } from "./components/BackupPanel";
 import { GitHubWorkspace } from "./components/github/GitHubWorkspace";
+import { useGithub } from "./components/github/useGithub";
 import { SetupPanel } from "./components/SetupPanel";
 import { Icon } from "./components/Icon";
 import { shortenPath } from "./utils";
@@ -75,6 +76,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [github, setGithub] = useState<string | null>(null);
+  const hub = useGithub(github !== null);
   const [ignored, setIgnored] = useState<IgnoredPath[]>([]);
   const [ignoredLoading, setIgnoredLoading] = useState(false);
 
@@ -372,7 +374,7 @@ export default function App() {
   const handleResetData = async () => {
     try {
       const confirmed = await confirm(
-        "清空 RepoLoom 的全部本地数据？\n\n将删除监控目录、仓库索引、扫描记录、设置，以及隐秘 Star、克隆快照、ZIP 记录、私有副本关联和账单缓存。此操作无法撤销。\n\n磁盘上的仓库和 ZIP、GitHub 账号和远端仓库均不受影响。",
+        "清空 RepoLoom 的全部本地数据？\n\n将删除监控目录、仓库索引、扫描记录、设置，以及隐秘 Star、克隆快照、ZIP 记录、私有副本关联、关注、动态、已读状态和账单缓存。此操作无法撤销。\n\n磁盘上的仓库和 ZIP、GitHub 账号和远端仓库均不受影响。",
         {
           title: "清空本地数据",
           kind: "warning",
@@ -383,6 +385,7 @@ export default function App() {
       if (!confirmed) return;
       setResetting(true);
       await api.resetData();
+      await hub.reload();
       setRoots([]);
       setPage(EMPTY_PAGE);
       setOffset(0);
@@ -528,6 +531,7 @@ export default function App() {
   if (github !== null) {
     return (
       <GitHubWorkspace
+        hub={hub}
         home={home}
         initialName={github}
         onBack={(id) => {
@@ -543,6 +547,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
+        unread={hub.summary?.unread ?? 0}
         onGithub={() => setGithub("")}
         roots={roots}
         stats={stats}

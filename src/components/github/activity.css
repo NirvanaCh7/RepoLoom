@@ -1,0 +1,176 @@
+.gh-unread,
+.gh-nav .gh-unread,
+.gh-nav[aria-current="page"] .gh-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  border-radius: 10px;
+  padding: 0 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.gh-feed-controls .gh-tabs {
+  align-self: center;
+  flex-shrink: 0;
+}
+.gh-feed-controls .gh-search {
+  min-width: 160px;
+}
+.gh-feed-controls .gh-tabs button {
+  white-space: nowrap;
+}
+.gh-feed-filter {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gh-feed-filter select {
+  font-size: 12px;
+  min-height: 31px;
+  min-width: 102px;
+  max-width: 32%;
+}
+.gh-feed-filter .gh-text {
+  font-size: 12px;
+  margin-left: auto;
+}
+.gh-watch-type {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.gh-watch-type select:only-child {
+  grid-column: span 2;
+}
+.gh-topic-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.gh-topic-grid .gh-check {
+  margin: 0;
+}
+.gh-watch-dialog .gh-modal-body {
+  gap: 12px;
+}
+.gh-watch-error {
+  display: block;
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--warn);
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--surface-2);
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  flex: none;
+}
+.gh-activity-row .gh-entry-main > strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 570;
+}
+.gh-activity-row > small {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.gh-topic {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 54px;
+  color: var(--text-soft);
+  font-size: 10.8px;
+  font-weight: 550;
+  padding: 4px 2px;
+  background: var(--surface-3);
+  border-radius: 6px;
+}
+.gh-topic[data-kind="pull"] {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.gh-topic[data-kind="release"] {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.gh-topic[data-unread="true"]::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.gh-watch-details h2 {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.gh-watch-details .gh-change {
+  color: var(--accent-strong);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.gh-watch-details .gh-text,
+.gh-watch-details code,
+.gh-watch-details small {
+  overflow-wrap: anywhere;
+}
+.gh-watch-source {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gh-watch-details .gh-watch-source + .gh-watch-source {
+  margin-top: 8px;
+}
+.gh-watch-details > .gh-text {
+  justify-content: flex-start;
+}
+.gh-watch-details .gh-asset .gh-text {
+  width: fit-content;
+}
+.gh-watch-details .gh-asset .gh-text:hover {
+  color: var(--accent-strong);
+}
+.gh-watch-details .gh-warning {
+  color: var(--warn);
+}
+@media (max-height: 750px) {
+  .gh-sidebar nav {
+    gap: 2px;
+  }
+  .gh-sidebar .gh-nav + h3 {
+    margin-top: 9px !important;
+  }
+  .gh-sidebar .gh-user {
+    min-height: 20px;
+  }
+  .gh-sidebar .gh-account {
+    gap: 4px;
+  }
+}
+@media (max-width: 1150px) {
+  .gh-feed-controls .gh-tabs button {
+    padding: 7px 11px;
+  }
+}
