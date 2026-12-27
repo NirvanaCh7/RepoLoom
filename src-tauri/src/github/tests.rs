@@ -8,6 +8,7 @@ use tempfile::tempdir;
 
 pub(super) fn job(service: &Service) -> Job<'_> {
     Job {
+        automatic: false,
         service,
         cancel: Arc::default(),
         report: &|_| {},

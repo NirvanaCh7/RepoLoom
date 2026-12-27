@@ -5,10 +5,10 @@ use super::{Db, write_probes};
 use crate::github::models::{Account, Archive, CloneSnapshot, Link, Pin, PrivateCopy, slug};
 use crate::{gitinfo::Probe, now_ms};
 
-fn encode(data: &impl Serialize) -> Result<String, String> {
+pub(super) fn encode(data: &impl Serialize) -> Result<String, String> {
     serde_json::to_string(data).map_err(|e| e.to_string())
 }
-fn decode<T: DeserializeOwned>(data: String) -> Result<T, String> {
+pub(super) fn decode<T: DeserializeOwned>(data: String) -> Result<T, String> {
     serde_json::from_str(&data).map_err(|_| "本地 GitHub 记录格式无效".to_string())
 }
 
@@ -117,7 +117,7 @@ impl Db {
     pub(crate) fn github_links(&self) -> Result<Vec<Link>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let sql = "SELECT r.id, r.path, r.remote_owner||'/'||r.remote_name, c.saved_at,
-                    c.source_id, c.branch, c.license, json_array_length(c.refs)
+                    c.source_id, c.branch, c.license, json_array_length(c.refs), r.branch, r.head_sha
              FROM repos r LEFT JOIN github_clones c
                ON c.path=r.path AND c.source=r.remote_owner||'/'||r.remote_name
              WHERE r.status='active' AND r.remote_host='github.com' COLLATE NOCASE
@@ -135,6 +135,8 @@ impl Db {
                     branch: r.get(5)?,
                     license: r.get(6)?,
                     ref_count: r.get(7)?,
+                    local_branch: r.get(8)?,
+                    local_head: r.get(9)?,
                 })
             })
             .map_err(|e| e.to_string())?;

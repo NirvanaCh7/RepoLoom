@@ -216,7 +216,19 @@ impl<'a> Api<'a> {
         {
             return Err("账单凭据仅可读取账号身份和用量".to_string().into());
         }
-        let rate = self.job.rate(self.credential.is_some());
+        let search = path.starts_with("/search/");
+        let rate = if search {
+            self.job.search_rate()
+        } else {
+            self.job.rate(self.credential.is_some())
+        };
+        let store_rate = |rate| {
+            if search {
+                self.job.set_search_rate(rate)
+            } else {
+                self.job.set_rate(self.credential.is_some(), rate)
+            }
+        };
         if let Some(until) = rate.retry_at.filter(|t| *t > now_ms()) {
             return Err(Failure {
                 status: 429,
@@ -226,6 +238,15 @@ impl<'a> Api<'a> {
                     (until - now_ms()).max(0) / 1000 + 1
                 ),
             });
+        }
+        if self.job.automatic
+            && rate.reset_at.is_some_and(|t| t > now_ms())
+            && let (Some(left), Some(limit)) = (rate.remaining, rate.limit)
+            && left <= (limit / 10).max(3)
+        {
+            return Err("API 配额偏低，已为手动操作保留余量，稍后自动重试"
+                .to_string()
+                .into());
         }
         let host = HOST;
         #[cfg(test)]
@@ -272,16 +293,14 @@ impl<'a> Api<'a> {
         } else {
             None
         };
-        self.job.set_rate(
-            self.credential.is_some(),
-            Rate {
-                limit,
-                remaining,
-                reset_at,
-                retry_at,
-                observed_at: Some(now_ms()),
-            },
-        );
+        let observed = Rate {
+            limit,
+            remaining,
+            reset_at,
+            retry_at,
+            observed_at: Some(now_ms()),
+        };
+        store_rate(observed.clone());
         if status.is_success()
             || status == StatusCode::NOT_MODIFIED
             || status == StatusCode::FOUND && path.contains("/zipball/")
@@ -303,13 +322,10 @@ impl<'a> Api<'a> {
                 .is_some_and(|m| m.to_lowercase().contains("rate limit"))
         {
             limited = true;
-            self.job.set_rate(
-                self.credential.is_some(),
-                Rate {
-                    retry_at: Some(now_ms() + 60000),
-                    ..self.job.rate(self.credential.is_some())
-                },
-            );
+            store_rate(Rate {
+                retry_at: Some(now_ms() + 60000),
+                ..observed
+            });
         }
         let reason = match code {
             _ if limited => "GitHub 已限流，请等待配额恢复",

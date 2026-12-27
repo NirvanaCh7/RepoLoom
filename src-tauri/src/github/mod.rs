@@ -11,6 +11,7 @@ mod repositories;
 #[cfg(test)]
 mod tests;
 mod usage;
+pub(crate) mod watch;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,6 +36,29 @@ use models::{Account, Collection, Shelf, login, slug};
 )]
 pub enum Request {
     Snapshot,
+    WatchStatus,
+    WatchTick,
+    Follow {
+        spec: watch::Spec,
+        guest: bool,
+    },
+    ConfigureWatch {
+        id: i64,
+        spec: watch::Spec,
+    },
+    Unfollow {
+        id: i64,
+    },
+    RefreshWatch {
+        id: Option<i64>,
+    },
+    MarkActivity {
+        items: Vec<(i64, i64)>,
+        unread: bool,
+    },
+    OpenActivity {
+        id: i64,
+    },
     Connect,
     Disconnect,
     Pin {
@@ -135,11 +159,12 @@ pub enum Request {
 pub struct Service {
     active: Mutex<Weak<AtomicBool>>,
     pending: Mutex<Option<archive::Pending>>,
-    rates: Mutex<[Rate; 2]>,
+    rates: Mutex<[Rate; 3]>,
     // Only retain the validator and identity, never the token or raw profile.
     identity: Mutex<Option<(String, Account)>>,
 }
 pub(crate) struct Job<'a> {
+    automatic: bool,
     service: &'a Service,
     cancel: Arc<AtomicBool>,
     report: &'a dyn Fn(&str),
@@ -161,6 +186,12 @@ impl Job<'_> {
     }
     fn set_rate(&self, auth: bool, rate: Rate) {
         self.service.rates.lock().unwrap()[auth as usize] = rate;
+    }
+    fn search_rate(&self) -> Rate {
+        self.service.rates.lock().unwrap()[2].clone()
+    }
+    fn set_search_rate(&self, rate: Rate) {
+        self.service.rates.lock().unwrap()[2] = rate;
     }
 }
 
@@ -197,6 +228,7 @@ impl Service {
     pub(crate) fn clear_session(&self) -> Result<(), String> {
         *self.identity.lock().map_err(|e| e.to_string())? = None;
         self.rates.lock().map_err(|e| e.to_string())?[1] = Rate::default();
+        self.rates.lock().map_err(|e| e.to_string())?[2] = Rate::default();
         *self.pending.lock().map_err(|e| e.to_string())? = None;
         Ok(())
     }
@@ -226,12 +258,13 @@ impl Service {
         request: Request,
         report: &dyn Fn(&str),
     ) -> Result<Value, String> {
-        let cancel = if matches!(request, Request::Snapshot) {
+        let cancel = if matches!(request, Request::Snapshot | Request::WatchStatus) {
             Arc::default()
         } else {
             self.begin()?
         };
         let job = Job {
+            automatic: matches!(request, Request::WatchTick),
             service: self,
             cancel,
             report,
@@ -239,6 +272,16 @@ impl Service {
         use Request::*;
         let request = match request {
             Snapshot => return snapshot(&job, db),
+            WatchStatus
+            | WatchTick
+            | Follow { .. }
+            | ConfigureWatch { .. }
+            | Unfollow { .. }
+            | RefreshWatch { .. }
+            | MarkActivity { .. }
+            | OpenActivity { .. } => {
+                return watch::execute(&job, db, account_id, request);
+            }
             ArchivePatch { ticket, index } => return archive::patch(&job, ticket, index),
             FinishArchive { ticket, accept } => {
                 return as_json(archive::finish(&job, db, ticket, accept)?);
@@ -400,6 +443,8 @@ fn snapshot(job: &Job<'_>, db: &Db) -> Result<Value, String> {
     };
     Ok(json!({
         "account":account,"rate":job.rate(id.is_some()),"guestRate":job.rate(false),
+        "searchRate":job.search_rate(),
+        "activity":db.activity_view(id.unwrap_or(0))?,
         "pins":db.github_pins()?,"links":db.github_links()?,"archives":archives,
         "copies":db.github_copies(id.unwrap_or_default())?,
         "reposSynced":repos.synced,"repos":repos.flatten(),

@@ -158,7 +158,7 @@ fn upgrades_v010_once_preserving_index_and_user_data() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let indexes: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'idx_repos_recent'",
@@ -273,5 +273,57 @@ fn github_migration_is_atomic_and_preserves_v1_index() {
         let repo = db.get_repo(42).unwrap().unwrap();
         assert!(repo.favorite);
         assert_eq!(repo.notes.as_deref(), Some("keep this note"));
+    }
+}
+#[test]
+fn activity_migration_preserves_v2_records_and_rolls_back_on_collision() {
+    let dir = common::TestDir::new("activity-migration");
+    let path = dir.0.join("index.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/schema/v0.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../src/schema/v2.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=2;
+         INSERT INTO github_pins VALUES ('demo/project', '保留', 'local', 123);
+         INSERT INTO github_cache VALUES (0, 'usage', '{\"example\":1}');
+         CREATE TABLE github_watch_items (prior TEXT);
+         INSERT INTO github_watch_items VALUES ('old');",
+    )
+    .unwrap();
+    let query_number = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert!(Db::open(&path).is_err());
+    assert_eq!(query_number("PRAGMA user_version"), 2);
+    assert_eq!(
+        query_number(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('github_watches','github_items')"
+        ),
+        0
+    );
+    assert_eq!(
+        query_number("SELECT COUNT(*) FROM github_watch_items WHERE prior='old'"),
+        1
+    );
+    conn.execute_batch("ALTER TABLE github_watch_items RENAME TO old_table;")
+        .unwrap();
+    for _ in 0..2 {
+        drop(Db::open(&path).unwrap());
+        assert_eq!(query_number("PRAGMA user_version"), 3);
+        assert_eq!(
+            query_number("SELECT COUNT(*) FROM github_pins WHERE note='保留'"),
+            1
+        );
+        assert_eq!(
+            query_number(
+                "SELECT json_extract(data,'$.example') FROM github_cache WHERE account=0 AND kind='usage'"
+            ),
+            1
+        );
+        assert_eq!(query_number("SELECT COUNT(*) FROM github_watches"), 0);
+        assert_eq!(
+            query_number("SELECT COUNT(*) FROM pragma_foreign_key_check"),
+            0
+        );
     }
 }

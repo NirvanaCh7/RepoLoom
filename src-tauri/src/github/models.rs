@@ -81,6 +81,8 @@ pub(crate) struct Link {
     pub path: String,
     pub name: String,
     pub cloned_at: Option<i64>,
+    pub local_branch: Option<String>,
+    pub local_head: Option<String>,
     pub source_id: Option<i64>,
     pub branch: Option<String>,
     pub license: Option<String>,
