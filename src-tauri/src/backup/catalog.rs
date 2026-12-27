@@ -1,8 +1,10 @@
 //! Compare the actual repositories with the active index. A saved catalog
 //! never supplies a filesystem path to Git.
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde::Deserialize;
 
@@ -13,8 +15,33 @@ use super::{
 };
 use crate::models::{BackupSourceReport, LocalRelation, SourceRepo};
 
+/// Share a bounded pool across scans and previews. Git process creation is
+/// costly on Windows, while too many simultaneous reads can swamp a cloud mount.
+pub(super) fn read_many<T: Send, R: Send>(
+    items: Vec<T>,
+    read: impl Fn(T) -> R + Send + Sync,
+) -> Vec<R> {
+    static POOL: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|n| format!("catalog-{n}"))
+            .build()
+            .ok()
+    });
+    if let Some(pool) = POOL.as_ref()
+        && items.len() > 1
+    {
+        pool.install(|| items.into_par_iter().map(read).collect())
+    } else {
+        items.into_iter().map(read).collect()
+    }
+}
+
 pub(super) fn head(repo: &Path) -> Result<Option<String>, String> {
-    let output = git(&["rev-parse", "--verify", "--quiet", "HEAD"], Some(repo))?;
+    let output = git(
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        Some(repo),
+    )?;
     let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if output.status.success() && manifest::is_oid(&oid) {
         return Ok(Some(oid));
@@ -37,7 +64,7 @@ pub(super) fn head(repo: &Path) -> Result<Option<String>, String> {
     Err("无法读取仓库默认分支，请检查同步状态".into())
 }
 
-fn related(local: &Path, backup: &Path, saved: Option<&str>) -> bool {
+pub(super) fn related(local: &Path, backup: &Path, saved: Option<&str>) -> bool {
     let Some(saved) = saved else { return false };
     let Ok(Some(current)) = head(local) else {
         return false;
@@ -46,7 +73,19 @@ fn related(local: &Path, backup: &Path, saved: Option<&str>) -> bool {
         git(&["merge-base", "--is-ancestor", sha, "HEAD"], Some(dir))
             .is_ok_and(|result| result.status.success())
     };
-    current == saved || ancestor(local, saved) || ancestor(backup, &current)
+    if current == saved || ancestor(local, saved) || ancestor(backup, &current) {
+        return true;
+    }
+    // Divergent copies can still be linked. Compare a bounded window of
+    // actual commits without fetching, merging, or modifying either side.
+    let recent = |path: &Path| git_out(&["rev-list", "--max-count=64", "HEAD"], Some(path));
+    let (Ok(left), Ok(right)) = (recent(local), recent(backup)) else {
+        return false;
+    };
+    let commits: HashSet<_> = left.lines().collect();
+    right
+        .lines()
+        .any(|h| manifest::is_oid(h) && commits.contains(h))
 }
 
 fn relation(
@@ -65,65 +104,35 @@ fn relation(
     }
 }
 
-pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceReport, String> {
-    let root =
-        fs::canonicalize(&source.path).map_err(|_| "备份位置不可用，请检查挂载或同步状态")?;
-    fs::read_dir(&root).map_err(|_| "备份位置不可读")?;
-    let (found, mut incomplete) = discover_source(&root, 10);
-    let mut rows = Vec::new();
-    let mut targets = HashMap::new();
-    let mut names: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut tips: HashMap<String, Vec<usize>> = HashMap::new();
-    for (name, path, bare) in found {
-        let Ok((path, _)) = source_repository(source, &path) else {
-            incomplete += 1;
-            continue;
-        };
-        let Ok(oid) = head(&path) else {
-            incomplete += 1;
-            continue;
-        };
-        let idx = rows.len();
-        names.entry(name.to_lowercase()).or_default().push(idx);
-        if let Some(sha) = &oid {
-            tips.entry(sha.clone()).or_default().push(idx);
-        }
-        targets.insert(path.clone(), idx);
-        let branch =
-            gitinfo::resolve_git_dir(&path).and_then(|(dir, _)| gitinfo::read_head(&dir).0);
-        rows.push(SourceRepo {
-            name,
-            relative_path: manifest::relative(&root, &path)?,
-            path: path.to_string_lossy().into_owned(),
-            bare,
-            branch,
-            head: oid,
-            relations: Vec::new(),
-            saved: None,
-            matched_repo_id: None,
-            matched_repo_name: None,
-            matched_repo_path: None,
-        });
-    }
-    let mut monitored_without_source = 0;
-    for repo in db.list_backup_repos()? {
+struct CatalogIndex {
+    targets: HashMap<PathBuf, usize>,
+    names: HashMap<String, Vec<usize>>,
+    tips: HashMap<String, Vec<usize>>,
+}
+
+enum LocalState {
+    Inside(Option<usize>),
+    External(Vec<(usize, LocalRelation)>),
+}
+
+impl CatalogIndex {
+    fn compare(&self, root: &Path, rows: &[SourceRepo], repo: BackupRepo) -> LocalState {
         let local = Path::new(&repo.path);
         let Some((dir, _)) = gitinfo::resolve_git_dir(local) else {
-            monitored_without_source += 1;
-            continue;
+            return LocalState::External(Vec::new());
         };
         let original = canonical(local);
-        if original.starts_with(&root) {
-            continue;
+        if original.starts_with(root) {
+            return LocalState::Inside(self.targets.get(&original).copied());
         }
         let mut seen = HashSet::new();
-        let mut linked = false;
+        let mut matches = Vec::new();
         for (remote, url) in gitinfo::parse_remotes(&dir) {
             let Some(relative) = gitinfo::local_path_from_url(&url) else {
                 continue;
             };
             let dest = canonical(&local.join(relative));
-            let Some(&idx) = targets.get(&dest) else {
+            let Some(&idx) = self.targets.get(&dest) else {
                 continue;
             };
             if dest.starts_with(&original) || validate_remote_name(&remote).is_err() {
@@ -134,39 +143,108 @@ pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceRepor
                 == Some(&dest)
                 && verify_push_path(local, &remote, &dest).is_ok();
             let bound = verified && target::bound(local, &remote, &dest).unwrap_or(false);
-            let row = &mut rows[idx];
-            if verified {
-                linked = true;
-                row.matched_repo_id.get_or_insert(repo.id);
-                row.matched_repo_name
-                    .get_or_insert_with(|| repo.name.clone());
-                row.matched_repo_path
-                    .get_or_insert_with(|| repo.path.clone());
-            }
-            row.relations
-                .push(relation(&repo, Some(remote), verified, bound));
-        }
-        if !linked {
-            monitored_without_source += 1;
+            matches.push((idx, relation(&repo, Some(remote), verified, bound)));
         }
         let key = sanitize_name(&repo.name).to_lowercase();
-        let matches = names
+        let candidates = self
+            .names
             .get(&key)
             .into_iter()
-            .chain(repo.head_sha.as_ref().and_then(|h| tips.get(h)))
+            .chain(repo.head_sha.as_ref().and_then(|h| self.tips.get(h)))
             .flatten();
-        for &idx in matches {
+        for &idx in candidates {
             if !seen.insert(idx) {
                 continue;
             }
-            let row = &mut rows[idx];
+            let row = &rows[idx];
             let dest = Path::new(&row.path);
             if dest.starts_with(&original) {
                 continue;
             }
             let verified = related(local, dest, row.head.as_deref());
             if verified || row.name.to_lowercase() == key {
-                row.relations.push(relation(&repo, None, verified, false));
+                matches.push((idx, relation(&repo, None, verified, false)));
+            }
+        }
+        LocalState::External(matches)
+    }
+}
+
+pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceReport, String> {
+    let root =
+        fs::canonicalize(&source.path).map_err(|_| "备份位置不可用，请检查挂载或同步状态")?;
+    fs::read_dir(&root).map_err(|_| "备份位置不可读")?;
+    let (found, mut incomplete) = discover_source(&root, 10, true);
+    let inspected = read_many(found, |(name, dir, _)| -> Result<_, String> {
+        let (path, bare) = source_repository(source, &dir)?;
+        let oid = head(&path)?;
+        let branch =
+            gitinfo::resolve_git_dir(&path).and_then(|(dir, _)| gitinfo::read_head(&dir).0);
+        let row = SourceRepo {
+            name,
+            relative_path: manifest::relative(&root, &path)?,
+            path: path.to_string_lossy().into_owned(),
+            bare,
+            branch,
+            head: oid,
+            relations: Vec::new(),
+            saved: None,
+            indexed: false,
+            previous_snapshot: false,
+            matched_repo_id: None,
+            matched_repo_name: None,
+            matched_repo_path: None,
+        };
+        Ok((path, row))
+    });
+    let mut rows = Vec::new();
+    let mut index = CatalogIndex {
+        targets: HashMap::new(),
+        names: HashMap::new(),
+        tips: HashMap::new(),
+    };
+    for result in inspected {
+        let Ok((path, row)) = result else {
+            incomplete += 1;
+            continue;
+        };
+        let idx = rows.len();
+        index
+            .names
+            .entry(row.name.to_lowercase())
+            .or_default()
+            .push(idx);
+        if let Some(sha) = &row.head {
+            index.tips.entry(sha.clone()).or_default().push(idx);
+        }
+        index.targets.insert(path, idx);
+        rows.push(row);
+    }
+    let mut monitored_without_source = 0;
+    let comparisons = read_many(db.list_backup_repos()?, |repo| {
+        index.compare(&root, &rows, repo)
+    });
+    for state in comparisons {
+        match state {
+            LocalState::Inside(Some(idx)) => rows[idx].indexed = true,
+            LocalState::Inside(None) => {}
+            LocalState::External(matches) => {
+                let mut linked = false;
+                for (idx, link) in matches {
+                    let row = &mut rows[idx];
+                    if link.verified && link.remote.is_some() {
+                        linked = true;
+                        row.matched_repo_id.get_or_insert(link.repo_id);
+                        row.matched_repo_name
+                            .get_or_insert_with(|| link.name.clone());
+                        row.matched_repo_path
+                            .get_or_insert_with(|| link.path.clone());
+                    }
+                    row.relations.push(link);
+                }
+                if !linked {
+                    monitored_without_source += 1;
+                }
             }
         }
     }

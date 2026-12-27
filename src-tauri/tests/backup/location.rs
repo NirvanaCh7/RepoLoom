@@ -614,3 +614,75 @@ fn unlinked_backup_can_supply_reviewable_urls_but_not_local_paths() {
     assert!(plan.json.contains("existing/demo"));
     assert!(!plan.json.contains("../another"));
 }
+#[test]
+fn stale_catalog_addresses_require_proven_ancestry_and_a_current_revision() {
+    let f = Fixture::seeded();
+    remote(
+        &f.original,
+        "origin",
+        "https://example.org/team/project.git",
+    );
+    f.pushed();
+    let revision = publish_manifest(&f);
+    commit(&f.original, "recent", "next");
+    f.pushed();
+    let row = only(&f);
+    assert!(row.previous_snapshot);
+    let parent = f.root.with_file_name("next");
+    fs::create_dir(&parent).unwrap();
+    let mut request = Restore {
+        path: row.path,
+        dest_parent: parent.to_string_lossy().into_owned(),
+        expected_head: row.head,
+        revision: Some(revision),
+        remotes: vec!["origin".into()],
+        pull_remote: Some("origin".into()),
+        push_remote: None,
+    };
+    let next = PathBuf::from(backup::restore_repository(&f.source, &request).unwrap());
+    assert_eq!(head(&next), head(&f.target));
+    assert_eq!(git(&next, &["remote"]), "backup\norigin");
+    assert_eq!(git(&next, &["config", "push.default"]), "nothing");
+
+    // A different project with an identical path and branch must not inherit these URLs.
+    fs::rename(&f.target, f.root.with_file_name("original")).unwrap();
+    git(&f.root, &["init", "-q", "-b", "topic/initial", "Demo"]);
+    commit(&f.target, "different", "different project");
+    let other = f.root.with_file_name("replacement");
+    fs::create_dir(&other).unwrap();
+    request.dest_parent = other.to_string_lossy().into_owned();
+    let other_row = only(&f);
+    assert!(!other_row.previous_snapshot);
+    assert!(manifest::preview(&f.db, &f.source, FULL).is_err());
+    request.expected_head = other_row.head;
+    assert!(backup::restore_repository(&f.source, &request).is_err());
+    assert!(!other.join("Demo").exists());
+}
+
+#[test]
+fn diverged_checkouts_can_link_on_shared_commits_but_are_never_force_pushed() {
+    let f = Fixture::seeded();
+    f.pushed();
+    git(&f.original, &["remote", "remove", "backup"]);
+    commit(&f.target, "readme", "from another device");
+    let saved = head(&f.target);
+    commit(&f.original, "readme", "local");
+    assert!(only(&f).relations[0].verified);
+    backup::link_repository(&f.db, &f.source, &link(&f)).unwrap();
+    assert_eq!(head(&f.target), saved);
+    let attempted = f.run();
+    assert_eq!(attempted.pushed, 0);
+    assert_eq!(head(&f.target), saved);
+}
+
+#[test]
+fn registered_backup_worktrees_are_visible_without_becoming_their_own_sources() {
+    let f = Fixture::seeded();
+    git(&f.root, &["init", "-q", "-b", "main", "build"]);
+    let nested = f.root.join("build");
+    f.db.upsert_many(&[(gitinfo::probe(&nested).unwrap(), None)], 1)
+        .unwrap();
+    let row = only(&f);
+    assert!(row.indexed && row.relations.is_empty());
+    assert_eq!(row.name, "build");
+}

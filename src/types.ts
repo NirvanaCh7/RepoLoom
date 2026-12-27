@@ -116,6 +116,8 @@ export interface ManifestPreview {
 }
 
 export interface SourceRepo {
+  previousSnapshot: boolean;
+  indexed: boolean;
   relativePath: string;
   head: string | null;
   relations: BackupRelation[];

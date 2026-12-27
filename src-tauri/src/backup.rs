@@ -106,18 +106,24 @@ fn is_worktree(path: &Path) -> bool {
 
 /// Both kinds of remote are listed. Only bare repositories are exported by the server.
 pub fn find_source_repos(root: &Path, max_depth: usize) -> Vec<(String, PathBuf, bool)> {
-    discover_source(root, max_depth).0
+    // The server also validates bare repositories, but keeps its narrower
+    // export depth and exclusions independent of the desktop catalog.
+    discover_source(root, max_depth, false)
+        .0
+        .into_iter()
+        .filter(|(_, path, bare)| !*bare || gitinfo::is_bare_repo(path))
+        .collect()
 }
 
 type Repositories = Vec<(String, PathBuf, bool)>;
 
-fn discover_source(root: &Path, max_depth: usize) -> (Repositories, usize) {
+fn discover_source(root: &Path, max_depth: usize, catalog: bool) -> (Repositories, usize) {
     let mut found = Vec::new();
     let mut incomplete = 0;
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         let worktree = is_worktree(&dir);
-        let bare = !worktree && is_bare(&dir);
+        let bare = !worktree && dir.join("HEAD").is_file() && dir.join("objects").is_dir();
         if bare || worktree {
             let name = dir
                 .file_name()
@@ -155,8 +161,16 @@ fn discover_source(root: &Path, max_depth: usize) -> (Repositories, usize) {
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !name.starts_with('.') && !PRUNE.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
-                stack.push((entry.path(), depth + 1));
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            // A project may itself be named "build" or "vendor". Never
+            // descend into actual dependency trees just to find out.
+            if !PRUNE.iter().any(|p| p.eq_ignore_ascii_case(&name))
+                || (catalog && (is_worktree(&path) || path.join("HEAD").is_file()))
+            {
+                stack.push((path, depth + 1));
             }
         }
     }

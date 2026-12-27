@@ -393,7 +393,8 @@ export function BackupCatalog({
                                 </label>
                               )}
                               {!row.bare && <ReceiveSetting sourceId={source.id} path={row.path} />}
-                              {!row.matchedRepoId && !row.bare && (
+                              {row.indexed && <span>此工作区已加入索引</span>}
+                              {!row.indexed && !row.matchedRepoId && !row.bare && (
                                 <button
                                   className="ghost tiny"
                                   disabled={busy}
@@ -559,10 +560,11 @@ function RestorePanel({
   busy,
   onIndexPath,
 }: ActionProps & Pick<Props, "onIndexPath"> & { row: SourceRepo }) {
-  const saved = currentSnapshot(row);
-  const [selected, setSelected] = useState<string[]>(() => saved?.remotes.map((r) => r.name) ?? []);
-  const [pull, setPull] = useState(saved?.tracking?.remote ?? "");
-  const [push, setPush] = useState(saved?.pushRemote ?? "");
+  const current = currentSnapshot(row);
+  const saved = current ?? (row.previousSnapshot ? row.saved : null);
+  const [selected, setSelected] = useState<string[]>(() => current?.remotes.map((r) => r.name) ?? []);
+  const [pull, setPull] = useState(current?.tracking?.remote ?? "");
+  const [push, setPush] = useState(current?.pushRemote ?? "");
   const [index, setIndex] = useState(true);
   const [parent, setParent] = useState("");
   const { pullRemote, pushRemote, branch } = restoreTracking(row, selected, pull, push);
@@ -623,6 +625,11 @@ function RestorePanel({
           只克隆已提交的内容，不会连接原站。未提交的文件、子模块内容和独立 LFS 对象需要另行恢复。
         </span>
       </div>
+      {row.previousSnapshot && (
+        <p className="catalog-warn">
+          备份比清单更新，已核对旧提交属于当前历史。远端默认不选中，请重新确认地址。
+        </p>
+      )}
       {saved?.remotes.length ? (
         <>
           <div className="catalog-tools">

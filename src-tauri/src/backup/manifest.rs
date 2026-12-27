@@ -141,6 +141,16 @@ fn read(root: &Path) -> Result<Option<(File, String)>, String> {
     Ok(Some((file, digest(&bytes))))
 }
 
+/// A newer backup can use old addresses only after verifying ancestry.
+pub(super) fn previous_commit(repo: &Path, prior: &Entry, current: Option<&str>) -> bool {
+    let (Some(old), Some(now)) = (prior.head.as_deref(), current) else {
+        return false;
+    };
+    old != now
+        && git(&["merge-base", "--is-ancestor", old, now], Some(repo))
+            .is_ok_and(|result| result.status.success())
+}
+
 pub(super) fn inspect(root: &Path, rows: &mut [SourceRepo]) -> Status {
     let (file, revision) = match read(root) {
         Ok(None) => return Status::default(),
@@ -158,9 +168,24 @@ pub(super) fn inspect(root: &Path, rows: &mut [SourceRepo]) -> Status {
         .into_iter()
         .map(|e| (e.path.clone(), e))
         .collect();
-    for row in rows {
-        row.saved = entries.remove(&row.relative_path);
-    }
+    let prior = rows
+        .iter_mut()
+        .filter_map(|row| {
+            row.saved = entries.remove(&row.relative_path);
+            let old = row.saved.as_ref()?;
+            (old.branch == row.branch
+                && old.bare == row.bare
+                && !old.remotes.is_empty()
+                && old.head != row.head)
+                .then_some(row)
+        })
+        .collect();
+    super::catalog::read_many(prior, |row| {
+        row.previous_snapshot = row
+            .saved
+            .as_ref()
+            .is_some_and(|e| previous_commit(Path::new(&row.path), e, row.head.as_deref()));
+    });
     Status {
         revision: Some(revision),
         generated_at: Some(file.generated_at),
@@ -230,7 +255,7 @@ fn make_plan(
             let paths: BTreeSet<_> = row
                 .relations
                 .iter()
-                .filter(|r| r.verified && r.remote.is_some())
+                .filter(|r| r.verified && r.bound && r.remote.is_some())
                 .map(|r| &r.path)
                 .collect();
             let mut settings = None;
@@ -245,6 +270,21 @@ fn make_plan(
                 }
             }
             for path in paths {
+                if row
+                    .saved
+                    .as_ref()
+                    .is_some_and(|prior| prior.head != entry.head)
+                    && !super::catalog::related(
+                        Path::new(path),
+                        Path::new(&row.path),
+                        entry.head.as_deref(),
+                    )
+                {
+                    return Err(format!(
+                        "{} 的备份和开发仓已没有可验证的共同提交，请核对后再生成清单",
+                        entry.path
+                    ));
+                }
                 let (config, omitted) = remotes::export(Path::new(path), entry.branch.as_deref())?;
                 skipped_remotes += omitted;
                 if config.0.is_empty() {

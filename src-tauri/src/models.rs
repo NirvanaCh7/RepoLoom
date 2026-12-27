@@ -191,6 +191,8 @@ pub struct LocalRelation {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRepo {
+    pub previous_snapshot: bool,
+    pub indexed: bool,
     pub relative_path: String,
     pub head: Option<String>,
     pub relations: Vec<LocalRelation>,

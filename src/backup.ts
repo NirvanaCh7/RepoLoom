@@ -101,7 +101,7 @@ export function currentSnapshot(row: SourceRepo) {
 
 // Never infer a publishing destination from names like origin or upstream.
 export function restoreTracking(row: SourceRepo, selected: string[], pull?: string, push?: string) {
-  const entry = currentSnapshot(row);
+  const entry = currentSnapshot(row) ?? (row.previousSnapshot ? row.saved : null);
   const available = (value?: string) =>
     entry?.branch && value && selected.includes(value) && entry.remotes.some((r) => r.name === value)
       ? value

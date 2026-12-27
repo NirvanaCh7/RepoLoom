@@ -106,7 +106,8 @@ pub fn restore_repository(source: &BackupSource, request: &Restore) -> Result<St
         let revision = request.revision.as_deref().ok_or("请先检查清单")?;
         let entry = manifest::for_restore(&root, &from, revision)?;
         if entry.bare != bare
-            || entry.head != request.expected_head
+            || (entry.head != request.expected_head
+                && !manifest::previous_commit(&from, &entry, request.expected_head.as_deref()))
             || entry.branch
                 != super::gitinfo::resolve_git_dir(&from)
                     .and_then(|(dir, _)| super::gitinfo::read_head(&dir).0)
