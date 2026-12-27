@@ -95,7 +95,7 @@ export function BackupCatalog({
       const verb = match.remote === name ? "确认关联" : "添加远端";
       const ok = await confirm(
         [
-          `在本地仓库为 ${name} ${verb}？`,
+          `在下方本地仓库${verb} ${name}？`,
           match.path,
           "",
           `目标 · ${row.path}`,
@@ -156,7 +156,13 @@ export function BackupCatalog({
               <button className="ghost tiny" disabled={busy} onClick={back}>
                 返回列表
               </button>
-              <strong>{showPlan ? "生成仓库清单" : `恢复 ${restore?.name}`}</strong>
+              <strong>
+                {showPlan
+                  ? manifest.revision
+                    ? "更新仓库清单"
+                    : "生成仓库清单"
+                  : `恢复 ${restore?.name}`}
+              </strong>
             </div>
             <span>{source.name}</span>
           </>
@@ -198,9 +204,16 @@ export function BackupCatalog({
         </p>
       )}
       {showPlan ? (
-        <ManifestPlan report={report} busy={busy} run={run} />
+        <ManifestPlan home={home} report={report} busy={busy} run={run} />
       ) : restore ? (
-        <RestorePanel row={restore} report={report} run={run} busy={busy} onIndexPath={onIndexPath} />
+        <RestorePanel
+          home={home}
+          row={restore}
+          report={report}
+          run={run}
+          busy={busy}
+          onIndexPath={onIndexPath}
+        />
       ) : (
         <>
           <div className="catalog-info">
@@ -335,7 +348,7 @@ export function BackupCatalog({
                         </div>
                         {expanded && (
                           <div className="catalog-expanded">
-                            <code>{row.path}</code>
+                            <code title={row.path}>{shortenPath(row.path, home)}</code>
                             {row.relations.map((match) => (
                               <div className="catalog-match" key={`${match.repoId}:${match.remote}`}>
                                 <span title={match.path}>
@@ -411,19 +424,22 @@ export function BackupCatalog({
   );
 }
 interface ActionProps {
+  home: string;
   report: BackupSourceReport;
   run: Run;
   busy: boolean;
 }
 
-function ManifestPlan({ report, run, busy }: ActionProps) {
+function ManifestPlan({ home, report, run, busy }: ActionProps) {
   const [include, setInclude] = useState(true);
+  const [keepMissing, setKeepMissing] = useState(true);
+  const options = { includeRemotes: include, keepMissing };
   const [plan, setPlan] = useState<ManifestPreview | null>(null);
   const update = Boolean(report.manifest.revision);
   const preview = () =>
     run(async () => {
       setPlan(null);
-      setPlan(await api.previewBackupManifest(report.source.id, include));
+      setPlan(await api.previewBackupManifest(report.source.id, options));
     });
   const save = () =>
     run(async () => {
@@ -447,14 +463,14 @@ function ManifestPlan({ report, run, busy }: ActionProps) {
         },
       );
       if (!ok) return;
-      await api.saveBackupManifest(report.source.id, include, plan.fingerprint);
+      await api.saveBackupManifest(report.source.id, options, plan.fingerprint);
       return `已保存 repoloom.json · ${plan.total} 个仓库，${plan.withRemotes} 个带远端。`;
     });
   return (
     <div className="catalog-form">
       <div className="catalog-info">
         <strong>repoloom.json</strong>
-        <code>{report.source.path}</code>
+        <code title={report.source.path}>{shortenPath(report.source.path, home)}</code>
         <span>每个仓库记录相对路径、类型、默认分支与提交。仅在你确认后写入，后续需要手动更新。</span>
       </div>
       <label className="catalog-check">
@@ -467,8 +483,22 @@ function ManifestPlan({ report, run, busy }: ActionProps) {
             setPlan(null);
           }}
         />
-        从已关联的本地开发仓记录远端与默认分支的跟踪设置
+        记录远端与默认分支的跟踪设置，优先读取已关联的本地开发仓
       </label>
+      {update && include && (
+        <label className="catalog-check">
+          <input
+            type="checkbox"
+            checked={keepMissing}
+            disabled={busy}
+            onChange={(e) => {
+              setKeepMissing(e.currentTarget.checked);
+              setPlan(null);
+            }}
+          />
+          沿用旧清单中本机没有的远端
+        </label>
+      )}
       <p className="settings-note">
         {include
           ? "跳过本地地址、含凭据的 URL、多个读取或推送地址等无法安全迁移的配置。备份盘上的地址由新设备重新确定。请检查私有仓库名称和主机名。"
@@ -482,7 +512,16 @@ function ManifestPlan({ report, run, busy }: ActionProps) {
               个仅仓库信息
             </strong>
             {plan.skippedRemotes > 0 && <span>已排除 {plan.skippedRemotes} 项不适合迁移的远端。</span>}
-            {plan.retained > 0 && <span>有 {plan.retained} 个仓库沿用旧清单的远端，请核对。</span>}
+            {plan.changes.length > 0 && (
+              <details className="catalog-warn" open>
+                <summary>请核对 {plan.changes.length} 项远端与分支设置</summary>
+                <div className="catalog-changes">
+                  {plan.changes.map((change, i) => (
+                    <div key={i}>{change}</div>
+                  ))}
+                </div>
+              </details>
+            )}
             {plan.conflicts.length > 0 && (
               <span className="catalog-warn">
                 本机多个副本的远端不一致，未自动选择 · {plan.conflicts.join("、")}
@@ -513,6 +552,7 @@ function ManifestPlan({ report, run, busy }: ActionProps) {
 }
 
 function RestorePanel({
+  home,
   row,
   report,
   run,
@@ -560,8 +600,8 @@ function RestorePanel({
         pullRemote,
         pushRemote,
       });
-      let msg = `已恢复到 ${path}。远端 · ${["backup", ...selected].join("、")}。`;
-      if (pullRemote) msg += `首次拉取前请核对来源并执行 git fetch ${pullRemote}。`;
+      let msg = `已恢复到 ${shortenPath(path, home)}。远端 · ${["backup", ...selected].join("、")}。`;
+      if (pullRemote) msg += `核对来源后可执行 git fetch ${pullRemote}。`;
       if (!pushRemote) msg += "未指定推送远端，已在副本中配置 push.default=nothing。";
       if (index) {
         try {
@@ -578,7 +618,7 @@ function RestorePanel({
         <strong>
           backup · {row.branch ?? "分离的 HEAD"} · {row.head?.slice(0, 12) ?? "暂无提交"}
         </strong>
-        <code>{row.path}</code>
+        <code title={row.path}>{shortenPath(row.path, home)}</code>
         <span>
           只克隆已提交的内容，不会连接原站。未提交的文件、子模块内容和独立 LFS 对象需要另行恢复。
         </span>
@@ -666,7 +706,7 @@ function RestorePanel({
           : "仅允许显式推送，副本将设置 push.default=nothing。"}
       </p>
       <div className="catalog-destination">
-        <code>{parent || "请选择备份位置之外的父目录"}</code>
+        <code title={parent}>{parent ? shortenPath(parent, home) : "请选择备份位置之外的父目录"}</code>
         <button className="ghost tiny" disabled={busy} onClick={() => void pick()}>
           <Icon name="folder" size={13} />
           选择目录

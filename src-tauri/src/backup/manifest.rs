@@ -59,7 +59,7 @@ pub struct Preview {
     pub total: usize,
     pub with_remotes: usize,
     pub skipped_remotes: usize,
-    pub retained: usize,
+    pub changes: Vec<String>,
     pub conflicts: Vec<String>,
 }
 
@@ -182,7 +182,23 @@ pub(super) fn for_restore(root: &Path, path: &Path, revision: &str) -> Result<En
         .ok_or_else(|| "清单中找不到这个仓库".into())
 }
 
-pub fn preview(db: &Db, source: &BackupSource, include_remotes: bool) -> Result<Preview, String> {
+#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Options {
+    pub include_remotes: bool,
+    pub keep_missing: bool,
+}
+
+pub fn preview(db: &Db, source: &BackupSource, options: Options) -> Result<Preview, String> {
+    make_plan(db, source, options, crate::now_ms())
+}
+
+fn make_plan(
+    db: &Db,
+    source: &BackupSource,
+    options: Options,
+    generated_at: i64,
+) -> Result<Preview, String> {
     let report = source_report(db, source)?;
     if let Some(error) = report.manifest.error {
         return Err(error);
@@ -196,7 +212,7 @@ pub fn preview(db: &Db, source: &BackupSource, include_remotes: bool) -> Result<
     let mut seen = HashSet::new();
     let mut repositories = Vec::new();
     let mut skipped_remotes = 0;
-    let mut retained = 0;
+    let mut changes = Vec::new();
     let mut conflicts = Vec::new();
     for row in report.repos {
         let mut entry = Entry {
@@ -208,7 +224,7 @@ pub fn preview(db: &Db, source: &BackupSource, include_remotes: bool) -> Result<
             tracking: None,
             push_remote: None,
         };
-        if include_remotes {
+        if options.include_remotes {
             // Never infer an origin by folder name. Two checkouts can track
             // different forks even if they share every commit today.
             let paths: BTreeSet<_> = row
@@ -218,6 +234,16 @@ pub fn preview(db: &Db, source: &BackupSource, include_remotes: bool) -> Result<
                 .map(|r| &r.path)
                 .collect();
             let mut settings = None;
+            if paths.is_empty() && row.saved.as_ref().is_none_or(|e| e.remotes.is_empty()) {
+                // Some pre-existing backup repositories have their own upstream.
+                let (config, omitted) =
+                    remotes::export(Path::new(&row.path), entry.branch.as_deref())?;
+                skipped_remotes += omitted;
+                if !config.0.is_empty() {
+                    changes.push(format!("{} · 未关联开发仓，地址取自备份库本身", entry.path));
+                    settings = Some(config);
+                }
+            }
             for path in paths {
                 let (config, omitted) = remotes::export(Path::new(path), entry.branch.as_deref())?;
                 skipped_remotes += omitted;
@@ -235,29 +261,48 @@ pub fn preview(db: &Db, source: &BackupSource, include_remotes: bool) -> Result<
                 entry.remotes = remotes;
                 entry.tracking = tracking;
                 entry.push_remote = push_remote;
-            } else if let Some(old) = row.saved
-                && !old.remotes.is_empty()
-            {
-                // Never silently attach stale remote URLs to an unrelated replacement.
-                if old.head != entry.head
-                    && !old.head.as_ref().is_some_and(|h| {
-                        git(
-                            &["merge-base", "--is-ancestor", h, "HEAD"],
-                            Some(Path::new(&row.path)),
-                        )
-                        .is_ok_and(|out| out.status.success())
-                    })
-                {
-                    return Err("无法确认旧清单与现有仓库的关系，请先核对原开发仓库".into());
-                }
-                entry.remotes = old.remotes;
-                if old.branch == entry.branch {
-                    entry.tracking = old.tracking;
-                    entry.push_remote = old.push_remote;
-                }
-                retained += 1;
             }
         }
+        if let Some(old) = row.saved {
+            let no_settings = entry.remotes.is_empty();
+            let mut validated = false;
+            for remote in old.remotes {
+                let name = &remote.name;
+                if let Some(new) = entry.remotes.iter().find(|r| r.name == *name) {
+                    if new != &remote {
+                        changes.push(format!("{} · {name} 的地址已修改", entry.path));
+                    }
+                } else if options.include_remotes && options.keep_missing {
+                    if !validated
+                        && old.head != entry.head
+                        && !old.head.as_ref().is_some_and(|h| {
+                            git(
+                                &["merge-base", "--is-ancestor", h, "HEAD"],
+                                Some(Path::new(&row.path)),
+                            )
+                            .is_ok_and(|out| out.status.success())
+                        })
+                    {
+                        return Err(format!(
+                            "{} 的历史已变化。请核对开发仓库或取消沿用旧远端",
+                            entry.path
+                        ));
+                    }
+                    validated = true;
+                    changes.push(format!("{} · 沿用旧清单中的 {name}", entry.path));
+                    entry.remotes.push(remote);
+                } else {
+                    changes.push(format!("{} · 将移除 {name}", entry.path));
+                }
+            }
+            if validated && no_settings && old.branch == entry.branch {
+                entry.tracking = old.tracking;
+                entry.push_remote = old.push_remote;
+            } else if entry.tracking != old.tracking || entry.push_remote != old.push_remote {
+                changes.push(format!("{} · 默认分支的拉取或推送设置有变动", entry.path));
+            }
+        }
+        entry.remotes.sort_by(|a, b| a.name.cmp(&b.name));
         if !valid_entry(&entry) || !seen.insert(entry.path.to_lowercase()) {
             return Err("有无法跨设备使用的路径、分支或重名目录，未写入清单".into());
         }
@@ -272,40 +317,42 @@ pub fn preview(db: &Db, source: &BackupSource, include_remotes: bool) -> Result<
     let file = File {
         format: "RepoLoom".into(),
         version: 1,
-        generated_at: crate::now_ms(),
+        generated_at,
         repositories,
     };
-    let check = serde_json::to_vec(&(
-        report.manifest.revision,
-        &file.repositories,
-        include_remotes,
-    ))
-    .map_err(|e| e.to_string())?;
+    let check = serde_json::to_vec(&(report.manifest.revision, &file, options))
+        .map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
     if json.len() > LIMIT {
         return Err("清单超过 2 MiB，请选择较小的备份目录".into());
     }
     Ok(Preview {
-        fingerprint: digest(&check),
+        fingerprint: format!("{generated_at}:{}", digest(&check)),
         json,
         total,
         with_remotes,
         skipped_remotes,
-        retained,
+        changes,
         conflicts,
     })
 }
 
-/// The UI supplies only a digest, never the contents or a destination path.
+/// Rebuild the exact bytes shown in the preview, including its timestamp.
+/// The UI never provides file contents or a destination path.
 pub fn save(
     db: &Db,
     source: &BackupSource,
-    include_remotes: bool,
+    options: Options,
     expected: &str,
 ) -> Result<(), String> {
     let root = fs::canonicalize(&source.path).map_err(|_| "备份位置不可用")?;
     let previous = read(&root)?.map(|(_, hash)| hash);
-    let plan = preview(db, source, include_remotes)?;
+    let timestamp = expected
+        .split_once(':')
+        .and_then(|(t, _)| t.parse::<i64>().ok())
+        .filter(|t| *t >= 0 && *t <= crate::now_ms())
+        .ok_or("请重新预览清单")?;
+    let plan = make_plan(db, source, options, timestamp)?;
     if plan.fingerprint != expected {
         return Err("清单或仓库已变化，请重新预览".into());
     }

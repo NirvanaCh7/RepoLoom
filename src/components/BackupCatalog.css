@@ -273,3 +273,44 @@
 .catalog .backup-grid {
   grid-template-columns: 1fr 1fr;
 }
+/* Focus on the operation once a location and repository are chosen. */
+.backup-body:has(.catalog-form) > .backup-section:not(.catalog),
+.backup-body:has(.catalog-form) > .catalog-result,
+.backup-modal:has(.catalog-form) > .modal-foot {
+  display: none;
+}
+
+.catalog-form .catalog-actions {
+  position: sticky;
+  bottom: -1px;
+  padding: 6px 0 2px;
+  background: var(--surface);
+}
+
+@media (max-height: 740px) {
+  .catalog-form {
+    gap: 7px;
+  }
+  .catalog-form .catalog-info {
+    padding: 6px 9px;
+    gap: 3px;
+  }
+  .catalog-form .catalog-remotes label {
+    padding: 6px 8px;
+  }
+  .catalog-form .catalog-json {
+    max-height: 21vh;
+  }
+  .catalog-form .catalog-destination {
+    padding: 4px 6px;
+  }
+  .catalog-form .catalog-actions {
+    padding-top: 3px;
+  }
+}
+
+.catalog-changes {
+  max-height: 104px;
+  overflow: auto;
+  padding: 4px 0;
+}

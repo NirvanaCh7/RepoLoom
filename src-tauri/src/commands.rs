@@ -424,10 +424,10 @@ async fn location_job<T: Send + 'static>(
 pub async fn preview_backup_manifest(
     state: State<'_, AppState>,
     source_id: i64,
-    include_remotes: bool,
+    options: backup::manifest::Options,
 ) -> Result<backup::manifest::Preview, String> {
     location_job(&state, source_id, false, move |db, source| {
-        backup::manifest::preview(db, source, include_remotes)
+        backup::manifest::preview(db, source, options)
     })
     .await
 }
@@ -436,11 +436,11 @@ pub async fn preview_backup_manifest(
 pub async fn save_backup_manifest(
     state: State<'_, AppState>,
     source_id: i64,
-    include_remotes: bool,
+    options: backup::manifest::Options,
     fingerprint: String,
 ) -> Result<(), String> {
     location_job(&state, source_id, false, move |db, source| {
-        backup::manifest::save(db, source, include_remotes, &fingerprint)
+        backup::manifest::save(db, source, options, &fingerprint)
     })
     .await
 }

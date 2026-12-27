@@ -10,6 +10,7 @@ import type {
   BackupSource,
   BackupSourceReport,
   ManifestPreview,
+  ManifestOptions,
   DoctorReport,
   GitServerStatus,
   IgnoredPath,
@@ -65,10 +66,10 @@ export const api = {
     invoke<string | null>("backup_receive_setting", { sourceId, repoPath }),
   applyBackup: (options: BackupRequest) => invoke<BackupReport>("apply_backup", { ...options }),
   cancelBackup: () => invoke<boolean>("cancel_backup"),
-  previewBackupManifest: (sourceId: number, includeRemotes: boolean) =>
-    invoke<ManifestPreview>("preview_backup_manifest", { sourceId, includeRemotes }),
-  saveBackupManifest: (sourceId: number, includeRemotes: boolean, fingerprint: string) =>
-    invoke<void>("save_backup_manifest", { sourceId, includeRemotes, fingerprint }),
+  previewBackupManifest: (sourceId: number, options: ManifestOptions) =>
+    invoke<ManifestPreview>("preview_backup_manifest", { sourceId, options }),
+  saveBackupManifest: (sourceId: number, options: ManifestOptions, fingerprint: string) =>
+    invoke<void>("save_backup_manifest", { sourceId, options, fingerprint }),
   linkBackup: (sourceId: number, request: {
     repoId: number; localPath: string; path: string; expectedHead: string | null; remoteName: string;
   }) => invoke<void>("link_backup", { sourceId, request }),

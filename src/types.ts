@@ -100,13 +100,18 @@ export interface SavedBackup {
   pushRemote?: string;
 }
 
+export interface ManifestOptions {
+  includeRemotes: boolean;
+  keepMissing: boolean;
+}
+
 export interface ManifestPreview {
   fingerprint: string;
   json: string;
   total: number;
   withRemotes: number;
   skippedRemotes: number;
-  retained: number;
+  changes: string[];
   conflicts: string[];
 }
 

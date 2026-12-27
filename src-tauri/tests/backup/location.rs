@@ -2,6 +2,15 @@ use super::*;
 use backup::{Convert, Link, Restore, manifest};
 use repoloom_lib::models::SourceRepo;
 
+const FULL: manifest::Options = manifest::Options {
+    include_remotes: true,
+    keep_missing: true,
+};
+const INVENTORY: manifest::Options = manifest::Options {
+    include_remotes: false,
+    keep_missing: false,
+};
+
 fn only(f: &Fixture) -> SourceRepo {
     let r = backup::source_report(&f.db, &f.source).unwrap();
     assert_eq!(r.repos.len(), 1, "{r:?}");
@@ -9,8 +18,8 @@ fn only(f: &Fixture) -> SourceRepo {
 }
 
 fn publish_manifest(f: &Fixture) -> String {
-    let p = manifest::preview(&f.db, &f.source, true).unwrap();
-    manifest::save(&f.db, &f.source, true, &p.fingerprint).unwrap();
+    let p = manifest::preview(&f.db, &f.source, FULL).unwrap();
+    manifest::save(&f.db, &f.source, FULL, &p.fingerprint).unwrap();
     backup::source_report(&f.db, &f.source)
         .unwrap()
         .manifest
@@ -150,7 +159,7 @@ fn preview_avoids_credentials_local_paths_helpers_and_ambiguous_urls() {
         ],
     );
     f.pushed();
-    let plan = manifest::preview(&f.db, &f.source, true).unwrap();
+    let plan = manifest::preview(&f.db, &f.source, FULL).unwrap();
     assert_eq!(
         (plan.total, plan.with_remotes, plan.skipped_remotes),
         (1, 1, 6)
@@ -171,7 +180,7 @@ fn preview_avoids_credentials_local_paths_helpers_and_ambiguous_urls() {
     let path = f.root.join(manifest::FILENAME);
     assert!(!path.exists());
     assert!(
-        !manifest::preview(&f.db, &f.source, false)
+        !manifest::preview(&f.db, &f.source, INVENTORY)
             .unwrap()
             .json
             .contains("example.org")
@@ -185,7 +194,7 @@ fn preview_avoids_credentials_local_paths_helpers_and_ambiguous_urls() {
             "https://example.org/changed.git",
         ],
     );
-    assert!(manifest::save(&f.db, &f.source, true, &plan.fingerprint).is_err());
+    assert!(manifest::save(&f.db, &f.source, FULL, &plan.fingerprint).is_err());
     assert!(!path.exists());
 }
 
@@ -194,7 +203,7 @@ fn invalid_manifests_do_not_replace_or_execute_anything_and_cannot_escape_locati
     let f = Fixture::seeded();
     remote(&f.original, "origin", "https://example.org/team/repo.git");
     f.pushed();
-    let plan = manifest::preview(&f.db, &f.source, true).unwrap();
+    let plan = manifest::preview(&f.db, &f.source, FULL).unwrap();
     let path = f.root.join(manifest::FILENAME);
     for invalid in [
         "{}".to_string(),
@@ -211,7 +220,7 @@ fn invalid_manifests_do_not_replace_or_execute_anything_and_cannot_escape_locati
         let report = backup::source_report(&f.db, &f.source).unwrap();
         assert!(report.manifest.error.is_some());
         assert!(report.repos[0].saved.is_none());
-        assert!(manifest::save(&f.db, &f.source, true, &plan.fingerprint).is_err());
+        assert!(manifest::save(&f.db, &f.source, FULL, &plan.fingerprint).is_err());
         assert!(fs::read_to_string(&path).unwrap() == invalid);
     }
 }
@@ -226,11 +235,11 @@ fn incomplete_locations_and_changed_manifests_are_never_silently_replaced() {
     );
     f.pushed();
     let rev = publish_manifest(&f);
-    let p = manifest::preview(&f.db, &f.source, true).unwrap();
+    let p = manifest::preview(&f.db, &f.source, FULL).unwrap();
     let file = f.root.join(manifest::FILENAME);
     let changed = p.json.replace("group/source", "fork/source");
     fs::write(&file, &changed).unwrap();
-    assert!(manifest::save(&f.db, &f.source, true, &p.fingerprint).is_err());
+    assert!(manifest::save(&f.db, &f.source, FULL, &p.fingerprint).is_err());
     let parent = f.root.with_file_name("fresh");
     fs::create_dir(&parent).unwrap();
     let request = Restore {
@@ -247,7 +256,7 @@ fn incomplete_locations_and_changed_manifests_are_never_silently_replaced() {
     fs::rename(&f.target, f.root.with_file_name("offline")).unwrap();
     let report = backup::source_report(&f.db, &f.source).unwrap();
     assert_eq!(report.manifest.missing, vec!["Demo"]);
-    assert!(manifest::preview(&f.db, &f.source, true).is_err());
+    assert!(manifest::preview(&f.db, &f.source, FULL).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), changed);
     fs::rename(&f.root, f.root.with_file_name("unmounted")).unwrap();
     assert!(backup::source_report(&f.db, &f.source).is_err());
@@ -480,7 +489,7 @@ fn symlinked_manifest_and_metadata_are_not_followed() {
     let untouched = f.original.join("untouched");
     fs::write(&untouched, "keep").unwrap();
     std::os::unix::fs::symlink(&untouched, &path).unwrap();
-    assert!(manifest::preview(&f.db, &f.source, true).is_err());
+    assert!(manifest::preview(&f.db, &f.source, FULL).is_err());
     let request = convert(&f);
     std::os::unix::fs::symlink(&untouched, f.target.join(".git/linked")).unwrap();
     assert!(backup::convert_repository(&f.source, &request).is_err());
@@ -550,4 +559,58 @@ fn private_and_public_remotes_restore_independently_without_contacting_either_si
         ),
         ""
     );
+}
+#[test]
+fn partial_refresh_preserves_other_devices_remotes_and_installs_exact_preview_bytes() {
+    let f = Fixture::seeded();
+    remote(
+        &f.original,
+        "origin",
+        "https://example.org/team/community.git",
+    );
+    remote(&f.original, "private", "git@example.org:me/restricted.git");
+    f.pushed();
+    publish_manifest(&f);
+    git(&f.original, &["remote", "remove", "private"]);
+    let preview = manifest::preview(&f.db, &f.source, FULL).unwrap();
+    assert!(
+        preview
+            .changes
+            .iter()
+            .any(|note| note.contains("沿用") && note.contains("private"))
+    );
+    assert!(preview.json.contains("restricted.git"));
+    let replace = manifest::Options {
+        keep_missing: false,
+        ..FULL
+    };
+    let other = manifest::preview(&f.db, &f.source, replace).unwrap();
+    assert!(
+        other
+            .changes
+            .iter()
+            .any(|note| note.contains("移除") && note.contains("private"))
+    );
+    assert!(!other.json.contains("restricted.git"));
+    assert!(manifest::save(&f.db, &f.source, replace, &preview.fingerprint).is_err());
+    manifest::save(&f.db, &f.source, FULL, &preview.fingerprint).unwrap();
+    assert_eq!(
+        fs::read_to_string(f.root.join(manifest::FILENAME)).unwrap(),
+        preview.json
+    );
+    assert!(manifest::save(&f.db, &f.source, replace, &other.fingerprint).is_err());
+}
+
+#[test]
+fn unlinked_backup_can_supply_reviewable_urls_but_not_local_paths() {
+    let f = Fixture::seeded();
+    f.pushed();
+    git(&f.original, &["remote", "remove", "backup"]);
+    remote(&f.target, "origin", "https://example.org/existing/demo.git");
+    remote(&f.target, "disk", "../another");
+    let plan = manifest::preview(&f.db, &f.source, FULL).unwrap();
+    assert_eq!(plan.with_remotes, 1);
+    assert!(plan.changes[0].contains("备份库本身"));
+    assert!(plan.json.contains("existing/demo"));
+    assert!(!plan.json.contains("../another"));
 }
