@@ -2,29 +2,15 @@
 set -u
 
 APP="/Applications/RepoLoom.app"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-DMG_APP="$SCRIPT_DIR/RepoLoom.app"
-
-pause() {
-  read -r -p "按回车键关闭此窗口…" _
-}
-
+result=1
+echo "本脚本只检查应用签名，不会修改文件或安全设置。"
 if [[ ! -d "$APP" ]]; then
-  echo "未在「应用程序」中找到 RepoLoom.app。"
-  echo "请先把 RepoLoom.app 拖入「应用程序」，再双击本脚本。"
-  if [[ -d "$DMG_APP" ]]; then
-    echo "当前脚本旁边的 RepoLoom.app 位于只读磁盘映像中，无法直接清除隔离标记。"
-  fi
-  pause
-  exit 1
-fi
-
-echo "正在清除隔离标记：$APP"
-if xattr -dr com.apple.quarantine "$APP"; then
-  echo "完成。现在可以正常打开 RepoLoom。"
+  echo "请先把 RepoLoom.app 拖入「应用程序」。"
+elif /usr/bin/codesign --verify --deep --strict "$APP"; then
+  echo "应用签名完整。临时签名无法证明发布者身份，请另行确认下载来源。"
+  result=0
 else
-  echo "自动清除失败。请打开「终端」，手动执行："
-  echo "xattr -dr com.apple.quarantine \"$APP\""
+  echo "应用签名检查失败。请勿运行，建议从项目发布页重新核对下载文件。"
 fi
-
-pause
+read -r -p "按回车键关闭此窗口…" _
+exit "$result"

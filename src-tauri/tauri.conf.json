@@ -42,7 +42,8 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "10.15"
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "-"
     },
     "publisher": "NirvanaCh7",
     "homepage": "https://github.com/NirvanaCh7/RepoLoom",

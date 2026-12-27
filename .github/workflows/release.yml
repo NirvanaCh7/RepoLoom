@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -22,6 +22,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   prepare:
+    permissions:
+      contents: write
     name: Verify version and create draft release
     needs: ci
     runs-on: ubuntu-latest
@@ -30,6 +32,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Verify tag matches app version
         shell: bash
@@ -59,6 +64,9 @@ jobs:
 
           echo "Version ${TAG_VERSION} is consistent across package.json, tauri.conf.json and Cargo.toml"
 
+      - name: Summarize first-parent commits
+        run: node scripts/release-notes.mjs > release-notes.md
+
       - name: Create draft release
         shell: bash
         env:
@@ -66,27 +74,22 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            echo "Release ${GITHUB_REF_NAME} already exists; reusing it."
+          if draft="$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft)"; then
+            if [[ "$draft" != true ]]; then
+              echo "Refusing to modify a published release." >&2
+              exit 1
+            fi
+            echo "Reusing the draft and keeping its notes."
             exit 0
           fi
-          cat > release-notes.md <<'EOF'
-          macOS 提供 arm64 包（`.dmg` 与 `.app.tar.gz`）。
-
-          Windows 提供 x64 NSIS 安装包与免安装单文件 exe（`-portable.exe`），两者均需要 WebView2。
-
-          当前均为未签名构建。macOS 首次打开请先把 `RepoLoom.app` 拖入「应用程序」，再双击 DMG 内的 `首次打开.command` 清除隔离标记；如果脚本被拦截，右键选择「打开」，或在终端执行：
-
-          ```bash
-          xattr -dr com.apple.quarantine /Applications/RepoLoom.app
-          ```
-          EOF
           gh release create "${GITHUB_REF_NAME}" \
             --title "RepoLoom ${GITHUB_REF_NAME}" \
-            --draft \
-            --notes-file release-notes.md
+            --draft --verify-tag --generate-notes \
+            --notes "$(cat release-notes.md)"
 
   macos:
+    permissions:
+      contents: write
     name: macOS ${{ matrix.arch }}
     needs: prepare
     runs-on: macos-latest
@@ -106,6 +109,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -136,31 +141,24 @@ jobs:
       - name: Build app bundle
         run: pnpm tauri build --target ${{ matrix.target }} --bundles app
 
-      - name: Package DMG
+      - name: Package and verify DMG and tar archive
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
-        run: pnpm package:dmg
-
-      - name: Archive app bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('./package.json','utf8')).version")"
-          APP="src-tauri/target/${{ matrix.target }}/release/bundle/macos/RepoLoom.app"
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent \
-            "${APP}" \
-            "dist/RepoLoom_${VERSION}_macos-${{ matrix.arch }}.app.tar.gz"
+        run: bash scripts/package-dmg.sh --archive
 
       - name: Upload macOS assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         shell: bash
-        run: gh release upload "${GITHUB_REF_NAME}" dist/RepoLoom_*.dmg dist/RepoLoom_*.app.tar.gz --clobber
+        run: |
+          [[ "$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft)" == true ]] || exit 1
+          gh release upload "${GITHUB_REF_NAME}" dist/RepoLoom_*.dmg dist/RepoLoom_*.app.tar.gz --clobber
 
   windows:
+    permissions:
+      contents: write
     name: Windows x64
     needs: prepare
     runs-on: windows-latest
@@ -169,6 +167,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -216,9 +216,14 @@ jobs:
           if ($installers.Count -eq 0) { throw "NSIS installer not found" }
           $portable = @(Get-ChildItem "dist/RepoLoom_*_x64-portable.exe")
           if ($portable.Count -ne 1) { throw "Expected one portable executable, found $($portable.Count)" }
+          if ((gh release view $env:GITHUB_REF_NAME --json isDraft --jq .isDraft) -ne "true") {
+            throw "Expected a draft release"
+          }
           gh release upload $env:GITHUB_REF_NAME $installers.FullName $portable.FullName --clobber
 
   publish:
+    permissions:
+      contents: write
     name: Publish release
     needs: [macos, windows]
     runs-on: ubuntu-latest
@@ -229,4 +234,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "${GITHUB_REF_NAME}" --draft=false
+        shell: bash
+        run: |
+          [[ "$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft)" == true ]] || exit 1
+          gh release edit "${GITHUB_REF_NAME}" --draft=false
