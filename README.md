@@ -12,30 +12,14 @@ RepoLoom 是一个本地优先的 Git 仓库管理工具，使用 Tauri 2、Reac
 
 ## 下载与安装
 
-从 [Releases](https://github.com/NirvanaCh7/RepoLoom/releases) 下载：
+从 [Releases](https://github.com/NirvanaCh7/RepoLoom/releases) 选择对应平台的文件。请先核对下载来源与发布页的文件摘要。以下说明适用于当前分支打出的包，历史版本的脚本和附件可能不同。首个版本 v0.1.0 未提供 Windows 免安装版。
 
-- macOS：`RepoLoom_*_macos-arm64.dmg`（Apple Silicon）
-- Windows：`RepoLoom_*_x64-setup.exe`（NSIS 安装包）、`RepoLoom_*_x64-portable.exe`（免安装单文件版）
-
-macOS 要求 10.15+；Windows 要求 10/11 与 WebView2。
-
-当前发布包**未做 Developer ID 签名与公证**，macOS 首次打开需要清除隔离标记：
-
-1. 把 `RepoLoom.app` 拖入「应用程序」。
-2. 双击 DMG 内的 `首次打开.command`。
-3. 如果脚本也被 Gatekeeper 拦截，右键选择「打开」，或手动执行：
-
-```bash
-xattr -dr com.apple.quarantine /Applications/RepoLoom.app
-```
-
-`首次打开.command` 只做这一件事，不会修改仓库或系统配置。
-
-Windows 安装包与免安装版均未签名，SmartScreen 可能提示未知发布者；选择「更多信息 → 仍要运行」即可。免安装版可直接运行，但不会创建开始菜单快捷方式或注册卸载信息。
+- **macOS · Apple Silicon**　选择 `RepoLoom_*_macos-arm64.dmg`，将 `RepoLoom.app` 拖入「应用程序」。应用使用临时签名，尚未做 Developer ID 签名或 Apple 公证。新版 DMG 的 `首次打开.command` 仅检查签名完整性，不修改文件或安全设置。也可用 `codesign --verify --deep --strict /Applications/RepoLoom.app` 验证。临时签名不能证明发布者身份，遇到警告请先停止安装，参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。
+- **Windows 10/11 · x64**　需 WebView2。`-setup.exe` 是 NSIS 安装包，`-portable.exe` 可直接运行，不创建开始菜单快捷方式或卸载记录。两者均未做发布者签名。免安装版仍会在用户的应用数据目录中保存索引。
 
 ## 功能
 
-- **目录扫描**　递归查找 Git 工作树（含关联工作树）和以 `.git` 结尾的裸仓库，自动跳过隐藏目录及 `node_modules`、`target`、`vendor`、`Library` 等目录。监控目录重叠时，子目录独立扫描。暂停子目录后，扫描父目录也会跳过它。
+- **目录扫描**　递归查找 Git 工作树、关联工作树和以 `.git` 结尾的裸仓库。新增目录和手动扫描最多从监控目录向下找 10 层。启动扫描遇到工作树后再找两层，并在总深度上限内复查已知子库和 `.gitmodules` 声明的已初始化子模块。扫描不会初始化子模块。常规遍历跳过隐藏目录、符号链接及 `node_modules`、`target`、`vendor`、`Library` 等目录。嵌套的监控目录独立扫描，暂停的子目录也不会被父目录扫描。
 - **启动引导**：首次启动可选择扫描常用目录（Documents / Projects / code / src 等，不含个人私有目录），或手动指定一个/多个目录；完成标记写入 SQLite，之后启动自动增量刷新。
 - **仓库索引**　扫描时读取分支、HEAD 提交、主远端、领先或落后提交数、改动项数、本地分支数和标签数。关联工作树使用自己的分支和共享远端。HEAD 未变化时复用已索引的提交信息。
 - **仓库图标**　仓库接近可视区域时才查找 `icon.*`、`logo.*`、`favicon.*` 等图标，支持仓库根目录、`public`、`assets`、`src-tauri/icons` 和 Xcode 的 `AppIcon.appiconset`。列表和卡片共享缓存，找不到图标时显示首字母。macOS 优先将位图缩为 128px PNG。
@@ -67,6 +51,8 @@ Windows 安装包与免安装版均未签名，SmartScreen 可能提示未知发
 
 ## 隐私与安全
 
+请先了解[安全边界和漏洞报告方式](SECURITY.md)。「设置 → 开源许可与第三方声明」可离线查看组件许可。
+
 - **联网边界**　无遥测。打开工作台读取本机记录。设置定时关注后，应用运行时会按间隔只读检查，退出后停止。其他联网操作由用户发起。关注和已读状态不会同步到 GitHub。GitHub API 请求在 Rust 端执行，令牌不写入 SQLite。隐秘 Star 的标签与备注只保存在本机。
 - **数据位置**　macOS 上的数据库位于 `~/Library/Application Support/com.nirvanach7.repoloom/repoloom.db`，使用 SQLite WAL。数据库包含路径、收藏、账号元数据、私有仓库名、关注动态及用量缓存，请妥善保管。「清空本地数据」会丢失隐秘收藏、关注设置、已读状态、克隆快照和 ZIP 版本关联，磁盘上的仓库、ZIP 和 GitHub 远端仍保留。
 - **最小权限**：Tauri 能力只开放 `dialog` 与核心 API；生产 CSP 限制脚本为 `'self'`，不加载远程代码。
@@ -75,13 +61,13 @@ Windows 安装包与免安装版均未签名，SmartScreen 可能提示未知发
 
 ## 开发
 
-依赖通过 mise 管理：
+依赖通过 mise 管理。平台准备和验证步骤见[参与指南](CONTRIBUTING.md)。
 
 ```bash
 git clone https://github.com/NirvanaCh7/RepoLoom.git
 cd RepoLoom
 mise install        # node 26 / pnpm 12 / rust 1.98
-pnpm install
+pnpm install --frozen-lockfile
 pnpm tauri dev      # 开发；改 Rust 会重启窗口，先停 dev
 ```
 
@@ -90,6 +76,8 @@ pnpm tauri dev      # 开发；改 Rust 会重启窗口，先停 dev
 ```bash
 pnpm test           # 图标缓存、备份请求、GitHub 关联、关注筛选、用量和 runner 统计
 pnpm build          # tsc + vite build
+pnpm notices:check  # 核对离线许可与锁文件
+pnpm release:notes  # 本地预览提交摘要，不创建 Release
 pnpm tauri build    # 只产出 .app（bundle.targets = ["app"]）
 pnpm build:dmg      # macOS universal .app + 带首次打开脚本的 dmg
 pnpm build:dmg:arm  # macOS arm64 .app + 对应 dmg
@@ -119,23 +107,20 @@ rustup target add x86_64-apple-darwin
 
 ## 发布
 
-推送 `v` 前缀的 tag 会触发 GitHub Actions，构建 macOS arm64 与 Windows 包并创建 Release：
+当前分支的 [CI](.github/workflows/ci.yml) 在 PR 和发布流程调用时运行。普通分支推送不会单独启动 CI。推送新的 `v*` 标签会启动 [Release](.github/workflows/release.yml)。
 
-```bash
-git tag -a v0.1.0 -m "RepoLoom v0.1.0"
-git push origin v0.1.0
-```
+1. Ubuntu 任务先核对标签版本与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`。版本不一致时不启动 macOS 和 Windows 任务。
+2. 跨平台 CI 通过后创建草稿。GitHub 自动生成发布说明，前面附上自上一版本以来最近 30 条沿第一父提交收集的非合并提交摘要和安装说明。脚本跳过以 `(#编号)` 结尾的标题，减少与 PR 列表的重复。
+3. macOS 和 Windows 并行构建并上传附件。两边成功后才发布。重跑会保留同标签草稿的说明，遇到已发布版本会停止。请使用新的版本号和标签。
 
-工作流会先校验 tag 与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本一致，不一致直接失败；然后并行构建 macOS arm64 与 Windows x64，全部成功后发布 Release。产物包括：
+本分支生成以下附件。
 
 - `RepoLoom_*_macos-arm64.dmg`
 - `RepoLoom_*_macos-arm64.app.tar.gz`
 - `RepoLoom_*_x64-setup.exe`
 - `RepoLoom_*_x64-portable.exe`
 
-pnpm 与 Cargo 构建缓存分别配置在 Node setup 和 `Swatinem/rust-cache` 中，macOS 两个架构使用独立 cache key。
-
-macOS DMG 内含 `RepoLoom.app`、「应用程序」快捷方式、`首次打开.command` 和 `使用说明.txt`。签名与公证尚未配置，Release 产物仍依赖首次打开脚本清除 quarantine。
+macOS 打包会验证应用架构、版本和签名，校验 DMG，并解压 `.app.tar.gz` 再次验证应用签名。
 
 ## 项目结构
 
