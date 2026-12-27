@@ -10,6 +10,7 @@ interface RepoDetailPanelProps {
   home: string;
   onClose: () => void;
   onChanged: () => void;
+  onGithub: (name: string) => void;
   onRemove: (repo: Repo, scope: "index" | "git" | "directory") => void;
   notify: (message: string, kind?: "error" | "ok") => void;
 }
@@ -19,6 +20,7 @@ export function RepoDetailPanel({
   home,
   onClose,
   onChanged,
+  onGithub,
   onRemove,
   notify,
 }: RepoDetailPanelProps) {
@@ -232,6 +234,12 @@ export function RepoDetailPanel({
             <section className="drawer-section">
               <header className="section-head">
                 <span>远端</span>
+                {repo.remoteHost?.toLowerCase() === "github.com" && repo.remoteOwner && repo.remoteName && (
+                  <button className="ghost tiny" onClick={() => onGithub(`${repo.remoteOwner}/${repo.remoteName}`)}>
+                    <Icon name="github" size={14} />
+                    GitHub 工作台
+                  </button>
+                )}
                 <span className="count">{detail?.remotes.length ?? 0}</span>
               </header>
               {detail?.remotes.length ? (

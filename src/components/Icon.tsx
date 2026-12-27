@@ -8,6 +8,11 @@ interface IconProps {
 
 export type IconName =
   | "search"
+  | "github"
+  | "lock"
+  | "download"
+  | "bill"
+  | "zip"
   | "scan"
   | "plus"
   | "close"
@@ -33,6 +38,28 @@ export type IconName =
   | "server";
 
 const PATHS: Record<IconName, ReactElement> = {
+  github: (
+    <path d="M9 21.5v-3.7c0-1 .3-1.6.8-2-3.1-.3-6.3-1.5-6.3-6.6 0-1.5.5-2.7 1.4-3.7-.2-.5-.6-1.9.2-3.5 0 0 1.2-.3 4 1.4A14 14 0 0 1 12 3a14 14 0 0 1 2.9.4c2.8-1.7 4-1.4 4-1.4.8 1.6.4 3 .2 3.5.9 1 1.4 2.2 1.4 3.7 0 5.1-3.2 6.3-6.3 6.6.5.4.8 1 .8 2v3.7M9 19c-3 1-4-.6-4.8-1.9-.5-.8-1.2-1.2-2-1.3" />
+  ),
+  lock: (
+    <>
+      <rect x="5" y="10" width="14" height="11" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" />
+    </>
+  ),
+  download: <path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />,
+  bill: (
+    <>
+      <path d="M5 3h14v18l-3-2-4 2-4-2-3 2z" />
+      <path d="M9 8h6m-6 4h6m-6 4h3" />
+    </>
+  ),
+  zip: (
+    <>
+      <path d="M5 3h10l4 4v14H5zM10 3v2h2v2h-2v2h2v2h-2" />
+      <rect x="9" y="13" width="4" height="4" rx="1" />
+    </>
+  ),
   search: (
     <>
       <circle cx="11" cy="11" r="7" />

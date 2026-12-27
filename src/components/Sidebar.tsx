@@ -22,6 +22,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   resetting: boolean;
   onResetData: () => void;
+  onGithub: () => void;
 }
 
 function progressText(progress: ScanProgress | null, home: string): string {
@@ -54,6 +55,7 @@ export function Sidebar({
   onOpenSettings,
   resetting,
   onResetData,
+  onGithub,
 }: SidebarProps) {
   const percent =
     scanning && progress && progress.total > 0
@@ -87,6 +89,12 @@ export function Sidebar({
           <Icon name="settings" size={15} />
         </button>
       </div>
+
+      <button className="gh-switch" onClick={onGithub} disabled={resetting}>
+        <Icon name="github" size={17} />
+        <span>GitHub 工作台</span>
+        <Icon name="chevron" size={14} />
+      </button>
 
       <div className="stat-strip">
         <div>

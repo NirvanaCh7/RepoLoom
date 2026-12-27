@@ -1,4 +1,5 @@
 import type { BackupRequest } from "./backup";
+import type { Request as GitHubRequest, Result as GitHubResult } from "./github";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
@@ -22,6 +23,9 @@ import type {
 } from "./types";
 
 export const api = {
+  github: <R extends GitHubRequest>(request: R, accountId: number | null = null) =>
+    invoke<GitHubResult<R>>("github_request", { request, accountId }),
+  cancelGithub: () => invoke<boolean>("github_cancel"),
   appInfo: () => invoke<AppInfo>("app_info"),
   doctor: () => invoke<DoctorReport>("doctor"),
   suggestRoots: () => invoke<string[]>("suggest_roots"),
@@ -79,4 +83,8 @@ export function onScanProgress(handler: (payload: ScanProgress) => void) {
 
 export function onBackupProgress(handler: (payload: BackupProgress) => void) {
   return listen<BackupProgress>("backup:progress", (event) => handler(event.payload));
+}
+
+export function onGithubProgress(handler: (payload: string) => void) {
+  return listen<string>("github:progress", (event) => handler(event.payload));
 }

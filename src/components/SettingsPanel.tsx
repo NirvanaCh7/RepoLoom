@@ -131,7 +131,7 @@ export function SettingsPanel({
               <div>
                 <span className="settings-row-title">清空本地数据</span>
                 <span className="settings-row-detail">
-                  删除监控目录、仓库索引、忽略名单与设置，回到首次启动
+                  删除本地索引、设置、隐秘收藏、源码关联和账单记录，保留磁盘文件与远端仓库
                 </span>
               </div>
               <button className="ghost tiny danger" onClick={onResetData} disabled={resetting}>

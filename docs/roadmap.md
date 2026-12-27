@@ -3,16 +3,11 @@
 - 状态：参考
 - 基线：v0.1.0（单提交，本地仓库索引 + 备份 + 轻量 Git 服务）
 - 取代：此前的外部计划稿，以及 [README](../README.md) 中的「后续规划（GitHub 层）」列表
-- 最后更新：2026-12-26
+- 最后更新：2026-12-27
 
 > **说明：本文件仅供参考，不作为铁律。** 里程碑顺序、范围、技术选型和版本映射都可以根据实际开发进展、外部 API 验证结果和使用反馈调整；它用于减少决策成本和记录当前判断，不构成对功能、排期或发布时间的承诺。偏离本文件时，只需在事后或决策点同步更新对应内容，不需要为了保持一致而牺牲更合理的实现。
 
-本文件是 RepoLoom 当前的路线图基线。它把两条既有路线合成一条执行路径：
-
-1. **已交付的本地路线**：扫描、索引、备份、`git daemon`。
-2. **尚未开始的远程路线**：GitHub 接入、私密关注、动态聚合、私有镜像、用量、多平台。
-
-合并后的定位不变：**Local-first、Desktop-first、Multi-provider 的个人 Git 资产控制台**。本地资产是已交付的地基，远程资产与个人关系数据是下一阶段的目标。
+开发版已经加入 [GitHub 工作台](github-workspace.md)，覆盖了 M1、M2 和 M3 中可以独立使用的部分。账号和列表由用户手动连接、刷新。隐秘 Star 完全离线，独立私有副本和 ZIP 更新审查可按需使用。动态聚合、后台订阅与更多平台仍在规划中。
 
 ---
 
@@ -23,8 +18,8 @@ RepoLoom 管理三类对象：
 | 对象 | 内容 | 当前状态 |
 | --- | --- | --- |
 | 本地资产 | Git 仓库、分支、提交、远端、体积、备份、本地 Git 服务 | 已交付 |
-| 远程资产 | 账号、仓库、Release、Issue、PR、Actions、LFS、用量 | 未开始 |
-| 个人关系与数据 | 私密关注、标签、备注、已读、镜像关系、同步游标 | 部分（本地收藏/备注） |
+| 远程资产 | 账号、仓库、Release、Issue、PR、Actions、LFS、用量 | GitHub 账号、仓库、Actions 和用量已接入开发版 |
+| 个人关系与数据 | 私密关注、标签、备注、已读、镜像关系、同步游标 | 本机收藏、标签、备注、克隆和私有副本关联已实现 |
 
 **长期差异化**不是“另一个 Git 客户端”，也不是 GitHub Dashboard 复刻，而是：
 
@@ -65,12 +60,12 @@ RepoLoom 管理三类对象：
 
 | 项 | 现状 | 处理里程碑 |
 | --- | --- | --- |
-| 远程层 | 无 HTTP、无认证、无 Provider、无账号/关注/事件表 | M1 |
+| 远程层 | GitHub.com REST、gh 和按账号缓存已实现，尚无多平台抽象和事件订阅 | M1 |
 | 分支/标签计数 | 扫描和单仓库刷新均统计实际的本地分支和标签 | M0 已实现 |
-| 数据库迁移 | 已引入 `PRAGMA user_version`，当前版本为 1 | M0 已实现 |
-| 测试覆盖 | 已覆盖扫描取消、索引迁移、分页、图标缓存、两种备份模式、推送失败和本地 Git 服务生命周期 | M0 |
+| 数据库迁移 | 已引入 `PRAGMA user_version`，当前版本为 2 | M0 已实现 |
+| 测试覆盖 | 已覆盖扫描、迁移、备份、Git 服务、GitHub 模拟接口、ZIP 审查、私有推送和用量处理 | M0 / M1 / M3 |
 | 备份语义 | 原子推送全部或当前本地分支及可选标签。完整引用镜像和 LFS 对象备份留待后续扩展 | M3 |
-| 后台同步 | 只有前台扫描，无调度器 | M1/M2 |
+| 后台同步 | 前台按需扫描和刷新，没有后台调度器 | M1/M2 |
 | 并发模型 | SQLite 单连接，扫描、备份、刷新与移除互斥，Git 探测期间可查询和编辑备注 | M1 |
 | 安全文档 | 无 `SECURITY.md` | M0 |
 | 发布可信度 | 未签名、未公证；DMG 脚本无 codesign | M0 临时签名，M5 正式签名 |
@@ -78,14 +73,9 @@ RepoLoom 管理三类对象：
 
 ### 2.3 技术栈事实
 
-当前实际依赖（不是计划里的目标栈）：
-
-- Rust：`tauri`、`serde`、`serde_json`、`rusqlite`（bundled）、`percent-encoding`、`rayon`、`tauri-plugin-dialog`；macOS 额外使用 `objc2`。
-- 前端：React 19、Vite、`@tauri-apps/api`、`@tauri-apps/plugin-dialog`。
-- 未引入：Tokio（独立依赖）、Reqwest、SQLx、Keyring、Notify、Tracing、TanStack Router/Query、Tailwind/shadcn、ECharts。
-- 目录：根目录平铺，不是 `apps/desktop` monorepo。
-
-这些选择在本地阶段是合理的。远程阶段按需补齐，不做一次性重构。
+- Rust 使用 `tauri`、`serde`、`serde_json`、`rusqlite`（bundled）、`rayon` 和 `tauri-plugin-dialog` 等。GitHub 工作台使用 `reqwest`（rustls）、`zip`、`sha2`、`similar`、`csv`、`time` 等。
+- 前端使用 React 19、Vite、`@tauri-apps/api` 和 `@tauri-apps/plugin-dialog`。本地仓库与工作台通过应用内状态切换。
+- 根目录维持现有结构。网络和 Git 操作在 Rust 侧的工作线程中运行。
 
 ---
 
@@ -120,9 +110,9 @@ M5 发布硬化（签名、更新、托盘、恢复）
 | --- | --- | --- | --- | --- |
 | Baseline | 本地仓库索引、备份、Git 服务 | — | 已交付 | v0.1.0 |
 | M0 | 基线收敛与可信发布 | Baseline | 进行中 | v0.1.x |
-| M1 | 远程基础与 GitHub 接入 | M0 + Spike 门禁 | 未开始 | v0.2.0 |
-| M2 | Private Watch 与 Activity Feed | M1 | 未开始 | v0.3.0 |
-| M3 | 私有镜像与用量 | M1 / M2 | 未开始 | v0.4.0 |
+| M1 | 远程基础与 GitHub 接入 | M0 + Spike 门禁 | GitHub.com 单账号已接入 | v0.2.0 |
+| M2 | Private Watch 与 Activity Feed | M1 | 本机收藏已实现，动态聚合待做 | v0.3.0 |
+| M3 | 私有镜像与用量 | M1 / M2 | 私有副本及用量已接入，待扩展 | v0.4.0 |
 | M4 | 多平台 Provider | M2 | 未开始 | v0.5.0 |
 | M5 | 发布硬化 | M0–M4 | 未开始 | v1.0.0 |
 
@@ -170,7 +160,7 @@ M5 发布硬化（签名、更新、托盘、恢复）
 
 #### M1.0 Spike 门禁（先验证，再开发）
 
-必须先用一个独立验证分支回答以下问题，不通过就调整范围，而不是硬做：
+已经通过只读请求验证 `gh` 身份、分页、运行记录、克隆、ZIP 获取与差异。写操作由本机 HTTP 测试和临时 Git 仓库覆盖。用量接口会因权限返回 403 或 404，工作台保留官方报告导入入口。其余验证项继续沿用下表。
 
 | 验证项 | 要回答的问题 | 不通过时的退路 |
 | --- | --- | --- |
@@ -178,22 +168,20 @@ M5 发布硬化（签名、更新、托盘、恢复）
 | GitHub App Device Flow | 注册、授权、刷新链路是否可用；安装范围是否覆盖“关注任意公开仓库” | App 后置，`gh` 导入长期作为主路径 |
 | REST 增量 | Release / Issue / PR 的 ETag / Last-Modified / 分页是否稳定 | 降低刷新频率或只做 Release |
 | Rate Limit 预算 | 100–200 个关注仓库的默认刷新间隔需要多少配额 | 缩小默认关注数量或只同步显式订阅类型 |
-| Billing / LFS | 普通个人账号能否取得用量数据 | Usage 降级为本地估算 + 手动导入 |
+| Billing / LFS | 普通个人账号能否取得用量数据 | 提供官方报告导入，另列本地缓存大小 |
 
 **门禁通过标准**：至少一条认证路径能稳定列出仓库并读取 Release / Issue / PR；限流预算能覆盖目标仓库规模；Token 不需要落库。
 
 #### M1.1 实现
 
-- [ ] 引入 HTTP/异步依赖：`reqwest`（rustls）+ 必要的异步运行时；所有请求带超时。
-- [ ] `security` 模块：`TokenSource` 抽象；`gh` Token 按需获取、不缓存；GitHub App 刷新 Token 只进系统 Keychain。
-- [ ] `providers` 模块：`providers/github/`；按能力拆分 trait（仓库、Release、Issue、PR、用量），避免一个“全能力” trait。
-- [ ] 数据库新增：`providers`、`accounts`、`repositories`、`repository_links`、`sync_cursors`。
-- [ ] 远端 URL 归一化复用 `gitinfo::split_remote_url`，建立本地 `repos` 与远程 `repositories` 的关联；允许一个远程仓库对应多个本地副本。
-- [ ] Tauri 命令：导入 `gh` 账号、列出账号、列出/搜索远程仓库、导入、关联/解除关联、刷新。
-- [ ] UI：Accounts 与 Repositories 两个页面；出现第二个顶层页面时再引入 TanStack Router；不强制引入 Tailwind。
-- [ ] 限流器：按账号令牌桶，读取 `x-ratelimit-remaining` / `x-ratelimit-reset`，403/429 按 `Retry-After` 退避；同账号请求串行排队。
-- [ ] ETag / Last-Modified 缓存写入 `sync_cursors`，处理 304。
-- [ ] 日志：引入 `tracing`；Authorization、Token、带凭据的 URL 必须脱敏。
+- [x] 在 Rust 侧通过 `reqwest` 和固定 API 路由访问 GitHub.com，设置连接和传输超时。
+- [x] 通过 `gh` 或环境变量按需读取凭据，核对当前账号。GitHub API 凭据不返回前端、不写入 SQLite。
+- [x] 连接、切换或断开账号。按页刷新拥有的仓库和 GitHub Star，在本机搜索排序，显式确认 Star 变更。
+- [x] 使用本地索引的主远端关联同一 GitHub 项目的多个本地副本。
+- [x] 支持原生 fork 默认分支对比和经确认的上游同步。
+- [x] 请求串行执行，处理配额、退避、取消和分页 ETag，刷新失败保留原缓存。
+- [ ] 更多 Provider、多个账号同时展示、GitHub App 和后台增量调度。
+- [ ] 后续根据实际需要引入更细的缓存表、能力接口和脱敏诊断。
 
 **验收标准**
 
@@ -213,6 +201,7 @@ M5 发布硬化（签名、更新、托盘、恢复）
 
 **交付物**
 
+- [x] 隐秘 Star 支持本机收藏、标签、备注和搜索，保存时不请求 GitHub。
 - [ ] `subscriptions`：订阅类型（Release / Issue / PR / Commit）、优先级、静默、关键词过滤、标签、备注。
 - [ ] `activity_events`：统一事件模型；`(provider_id, native_event_id)` 唯一去重；区分“平台原生事件”与“RepoLoom 推导事件”。
 - [ ] 同步引擎：
@@ -242,25 +231,24 @@ M5 发布硬化（签名、更新、托盘、恢复）
 
 #### M3.1 私有镜像
 
-- [ ] 创建私有目标仓库（需要写权限；显式确认；先校验目标可见性）。
-- [ ] 镜像流程：`git clone --mirror`（或复用本地 bare 备份）→ 添加私有远端 → LFS fetch/push → 推送分支与 tags。
-- [ ] 安全默认：不自动 prune、不默认 force；需要 prune 时先展示 ref 差异并二次确认。
-- [ ] 上游追踪：领先/落后、最近同步、失败原因、源 URL 与许可证保留。
-- [ ] UI 明确区分：Fork / Mirror / Local Clone / Local Backup。
+- [x] 默认克隆到本地，可从克隆时的分支和标签创建独立私有仓库。上传前核对目标身份、可见性和 Actions 停用状态。
+- [x] 临时裸仓库隔离本地提交。原子推送分支和标签，不强推，不删除目标引用。可选 Git LFS 传输。
+- [x] 保留源、许可证、目标、最近同步时间和失败原因。支持重试与手动同步。
+- [x] 可改用无 Git 历史的 ZIP。按 SHA 检查，先预览远端差异，再在本机逐文件比对。手动确认后保留两版。
+- [ ] 增加独立私有副本的逐引用差异预览。
 
 #### M3.2 用量
 
-- [ ] Billing API 适配（仅在 Spike 验证可用时）。
-- [ ] 本地 LFS 估算：对象数量、文件大小、版本分布。
-- [ ] 手动导入官方账单或用量报告。
-- [ ] UI 状态：真实 / 估算 / 无权限 / 不支持 / 数据过期；**未知不能显示为 0**。
-- [ ] 图表仅在有用量数据时引入 ECharts。
+- [x] 个人及组织账单明细和汇总查询。支持导入 GitHub CSV / JSON 用量报告。
+- [x] 按产品、计费项与单位汇总，提供仓库用量与净额排名。提示权限、来源与过期状态，未知值保持未知。
+- [x] 按仓库查询 GitHub Actions 运行与任务记录、runner 时长、当前缓存和产物。
+- [x] 本地 LFS 对象数和缓存大小单独展示。
 
 **验收标准**
 
 - 镜像可创建、可增量同步、失败可恢复；默认操作不删除目标端 ref。
 - 用量页面能区分数据来源与可信度；不支持时明确说明。
-- 若 Billing/LFS 接口不可用，Usage 降级为本地估算 + 手动导入，不阻塞 M3 其他部分。
+- 若 Billing/LFS 接口不可用，提供官方报告导入，另列本地缓存大小，不阻塞 M3 其他部分。
 
 **本阶段不做**：复制 Issue / PR / Release 等平台数据到镜像；自动计费告警。
 
@@ -318,6 +306,8 @@ M5 发布硬化（签名、更新、托盘、恢复）
 
 ### 5.2 目标表
 
+开发版当前使用 [版本 2 表结构](../src-tauri/src/schema/v2.sql)。`github_pins`、`github_clones`、`github_archives` 和 `github_copies` 分别保留本机收藏、克隆、归档和私有副本。`github_cache` 将在线缓存按账号隔离，账号 0 用于本地导入。下表是多平台阶段的目标。
+
 | 表 | 归属 | 关键约束 | 说明 |
 | --- | --- | --- | --- |
 | `repos`（现有） | 本地 | `path` 唯一 | 视为 LocalRepository，不重命名，避免一次性迁移 |
@@ -353,7 +343,7 @@ M5 发布硬化（签名、更新、托盘、恢复）
 | D7 | Provider 按能力拆 trait，不做全能力接口 | 避免空实现和平台判断泄漏到 UI |
 | D8 | 默认只读，破坏性操作二次确认 | 镜像、删除、push 都不可逆 |
 | D9 | 无遥测；Token 不入库、不进日志 | 隐私是产品承诺 |
-| D10 | 第二个顶层页面出现时再引入 Router | 当前单页足够，避免过度工程 |
+| D10 | 需要深链接和历史导航时再引入 Router | 当前两个入口使用应用内状态 |
 | D11 | 版本化迁移用 `PRAGMA user_version` | 轻量、可测试、无需新依赖 |
 | D12 | M1/M2 只在前台运行同步；托盘/自启后置 M5 | 明确能力边界，不假装后台常驻 |
 
@@ -366,7 +356,7 @@ M5 发布硬化（签名、更新、托盘、恢复）
 | R1 | GitHub App 安装/权限不覆盖公开仓库关注 | Spike 无法用 App Token 读取目标仓库 | 以 `gh` 导入为主路径 | App 永久后置 |
 | R2 | Rate Limit 不足 | 目标仓库规模下刷新预算超限 | ETag、串行队列、自适应间隔 | 缩减为仅 Release 或降低默认关注数 |
 | R3 | Events API 丢失/不完整 | 事件缺失、分页受限 | 以仓库维度接口为主，标注覆盖范围 | 不宣称完整历史 |
-| R4 | Billing/LFS 不可用 | 接口 403/404 或数据缺失 | 本地估算 + 手动导入 | Usage 移出 MVP |
+| R4 | Billing/LFS 不可用 | 接口 403/404 或数据缺失 | 导入官方报告 | 无数据时显示未知 |
 | R5 | `push --mirror` 删除目标端 ref | 目标 ref 差异非空 | 默认不 prune、不 force，先预览 | 禁用自动同步，只保留手动 |
 | R6 | Token 泄漏 | 日志/数据库出现 Token | Keychain、脱敏、测试扫描 | 阻断发布 |
 | R7 | 迁移损坏用户数据 | 升级失败或数据不一致 | 事务迁移、备份、夹具测试 | 回滚并保留备份 |

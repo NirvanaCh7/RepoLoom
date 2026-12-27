@@ -12,6 +12,7 @@ import { RepoDetailPanel } from "./components/RepoDetailPanel";
 import { DoctorPanel } from "./components/DoctorPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { BackupPanel } from "./components/BackupPanel";
+import { GitHubWorkspace } from "./components/github/GitHubWorkspace";
 import { SetupPanel } from "./components/SetupPanel";
 import { Icon } from "./components/Icon";
 import { shortenPath } from "./utils";
@@ -73,6 +74,7 @@ export default function App() {
   const [resetting, setResetting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [github, setGithub] = useState<string | null>(null);
   const [ignored, setIgnored] = useState<IgnoredPath[]>([]);
   const [ignoredLoading, setIgnoredLoading] = useState(false);
 
@@ -370,7 +372,7 @@ export default function App() {
   const handleResetData = async () => {
     try {
       const confirmed = await confirm(
-        "清空 RepoLoom 的全部本地数据？\n\n包括监控目录、仓库索引、扫描记录和设置。磁盘上的 Git 仓库不会受影响，清空后会回到首次启动状态。",
+        "清空 RepoLoom 的全部本地数据？\n\n将删除监控目录、仓库索引、扫描记录、设置，以及隐秘 Star、克隆快照、ZIP 记录、私有副本关联和账单缓存。此操作无法撤销。\n\n磁盘上的仓库和 ZIP、GitHub 账号和远端仓库均不受影响。",
         {
           title: "清空本地数据",
           kind: "warning",
@@ -523,9 +525,25 @@ export default function App() {
     page.withRemote ? ` · ${page.withRemote} 个有远端` : ""
   }`;
 
+  if (github !== null) {
+    return (
+      <GitHubWorkspace
+        home={home}
+        initialName={github}
+        onBack={(id) => {
+          setGithub(null);
+          setSelectedId(id ?? null);
+          setTick((value) => value + 1);
+          void loadBase();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app">
       <Sidebar
+        onGithub={() => setGithub("")}
         roots={roots}
         stats={stats}
         doctor={doctor}
@@ -679,6 +697,10 @@ export default function App() {
           void loadBase();
         }}
         onRemove={handleRemove}
+        onGithub={(name) => {
+          setSelectedId(null);
+          setGithub(name);
+        }}
         notify={notify}
       />
 
