@@ -10,12 +10,14 @@ interface SidebarProps {
   home: string;
   activeRootId: number | null;
   scanning: boolean;
+  canceling: boolean;
   progress: ScanProgress | null;
   onSelectRoot: (id: number | null) => void;
   onAddRoot: () => void;
   onToggleRoot: (root: Root) => void;
   onRemoveRoot: (root: Root) => void;
   onScanAll: () => void;
+  onCancelScan: () => void;
   onOpenDoctor: () => void;
   onOpenSettings: () => void;
   resetting: boolean;
@@ -40,12 +42,14 @@ export function Sidebar({
   home,
   activeRootId,
   scanning,
+  canceling,
   progress,
   onSelectRoot,
   onAddRoot,
   onToggleRoot,
   onRemoveRoot,
   onScanAll,
+  onCancelScan,
   onOpenDoctor,
   onOpenSettings,
   resetting,
@@ -58,7 +62,11 @@ export function Sidebar({
         ? 8
         : 0;
 
-  const envStatus = !doctor ? "unknown" : doctor.missing > 0 ? "missing" : doctor.warnings > 0 ? "warn" : "ok";
+  const envStatus = !doctor
+    ? "unknown"
+    : doctor.missing > 0 || doctor.checks.some((check) => check.status === "error")
+      ? "missing"
+      : doctor.warnings > 0 ? "warn" : "ok";
   const envLabel =
     envStatus === "missing" ? "环境异常" : envStatus === "warn" ? "环境注意" : envStatus === "ok" ? "环境就绪" : "环境检测";
 
@@ -95,9 +103,13 @@ export function Sidebar({
         </div>
       </div>
 
-      <button className="primary block" onClick={onScanAll} disabled={scanning || roots.length === 0}>
+      <button
+        className="primary block"
+        onClick={scanning ? onCancelScan : onScanAll}
+        disabled={canceling || (!scanning && !roots.some((root) => root.enabled))}
+      >
         {scanning ? <span className="spinner" /> : <Icon name="scan" size={16} />}
-        {scanning ? "扫描中…" : "扫描全部目录"}
+        {canceling ? "正在取消…" : scanning ? "取消扫描" : "扫描全部目录"}
       </button>
 
       {scanning && (
@@ -112,7 +124,7 @@ export function Sidebar({
       <section className="roots">
         <header className="section-head">
           <span>监控目录</span>
-          <button className="ghost tiny" onClick={onAddRoot}>
+          <button className="ghost tiny" onClick={onAddRoot} disabled={scanning}>
             <Icon name="plus" size={13} />
             添加
           </button>
@@ -137,6 +149,7 @@ export function Sidebar({
               <div className="root-actions">
                 <button
                   className="icon-btn"
+                  disabled={scanning}
                   title={root.enabled ? "暂停监控" : "恢复监控"}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -155,6 +168,7 @@ export function Sidebar({
                 </button>
                 <button
                   className="icon-btn subtle"
+                  disabled={scanning}
                   title="移除监控目录"
                   onClick={(event) => {
                     event.stopPropagation();

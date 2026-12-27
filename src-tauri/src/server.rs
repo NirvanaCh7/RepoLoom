@@ -2,7 +2,7 @@
 //!
 //! Read-only by default; write access is opt-in because `git://` has no auth.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -72,16 +72,17 @@ impl ServerRuntime {
 
 impl Drop for ServerRuntime {
     fn drop(&mut self) {
-        self.stop_group();
-        let _ = self.child.wait();
+        if self.status.running {
+            self.stop_group();
+            let _ = self.child.wait();
+        }
     }
 }
 
-fn urls_for(source: &Path, host: &str, port: u16) -> Vec<String> {
-    backup::find_source_repos(source, 3)
-        .into_iter()
-        .filter(|(_, _path, bare)| *bare)
-        .filter_map(|(_, path, _)| {
+fn urls_for(source: &Path, paths: &[PathBuf], host: &str, port: u16) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|path| {
             let rel = path.strip_prefix(source).ok()?;
             let rel = rel.to_string_lossy().replace('\\', "/");
             Some(format!("git://{host}:{port}/{rel}"))
@@ -118,17 +119,35 @@ pub fn start(
     }
 
     let git = tools::git_bin().ok_or_else(|| "未找到可用的 git".to_string())?;
+    // The list presented to the user is also the daemon's exact allowlist.
+    // A worktree or its .git directory must not be served from a mixed source.
+    let exports: Vec<_> = backup::find_source_repos(source_path, 3)
+        .into_iter()
+        .filter_map(|(_, path, bare)| bare.then_some(path))
+        .collect();
+    if exports.is_empty() {
+        return Err("此备份源没有可共享的 bare 仓库，带工作区的仓库仅用于本地备份".into());
+    }
+    let base = if exports[0] == source_path {
+        source_path
+            .parent()
+            .ok_or_else(|| "备份源路径无效".to_string())?
+    } else {
+        source_path
+    };
     let mut cmd = Command::new(git);
     cmd.arg("daemon")
         .arg("--reuseaddr")
         .arg("--export-all")
+        .arg("--strict-paths")
         .arg("--informative-errors")
-        .arg(format!("--base-path={}", source_path.display()))
+        .arg(format!("--base-path={}", base.display()))
         .arg(format!("--listen={bind}"))
         .arg(format!("--port={port}"));
     if allow_write {
         cmd.arg("--enable=receive-pack");
     }
+    cmd.args(&exports);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -154,7 +173,7 @@ pub fn start(
     } else {
         bind
     };
-    let urls = urls_for(source_path, host, port);
+    let urls = urls_for(base, &exports, host, port);
     let status = GitServerStatus {
         running: true,
         name: display_name.trim().to_string(),

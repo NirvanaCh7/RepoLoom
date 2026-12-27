@@ -2,38 +2,74 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
-use rayon::prelude::*;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::backup::{self, BackupOptions};
 use crate::db::Db;
-use crate::gitinfo::{self, Probe};
+use crate::gitinfo;
 use crate::models::{
-    AppInfo, BackupProgress, BackupReport, BackupSource, BackupSourceReport, BranchInfo,
-    CommitInfo, DoctorReport, GitServerStatus, IgnoredPath, Remote, Repo, RepoDetail, RepoQuery,
-    Root, ScanProgress, ScanSummary, Stats,
+    AppInfo, BackupProgress, BackupRepo, BackupReport, BackupSource, BackupSourceReport,
+    BackupTargetKind, DoctorReport, GitServerStatus, IgnoredPath, Repo, RepoDetail, RepoPage,
+    RepoQuery, Root, ScanSummary, Stats,
 };
-use crate::scanner;
 use crate::server::{self, ServerRuntime};
 use crate::tools;
+use crate::{now_ms, scanner};
 
 pub struct AppState {
     pub db: Arc<Db>,
     pub data_dir: PathBuf,
-    pub scanning: Arc<AtomicBool>,
-    pub cancel: Arc<AtomicBool>,
+    pub(crate) index_work: IndexWork,
     pub server: Mutex<Option<ServerRuntime>>,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+enum IndexTask {
+    Scan(Arc<AtomicBool>),
+    Backup(Arc<AtomicBool>),
+    Edit,
+}
+
+/// A scan or refresh must not publish stale rows after removal or reset.
+/// The worker owns the task until it exits, including on errors. Ordinary
+/// queries, notes and favorites can continue while it is doing filesystem I/O.
+#[derive(Default)]
+pub(crate) struct IndexWork(Mutex<Weak<IndexTask>>);
+
+impl IndexWork {
+    fn begin(&self, task: IndexTask) -> Result<Arc<IndexTask>, String> {
+        let mut active = self.0.lock().map_err(|e| e.to_string())?;
+        if let Some(current) = active.upgrade() {
+            return Err(match *current {
+                IndexTask::Scan(_) => "正在扫描，请先取消扫描或等待扫描结束",
+                IndexTask::Backup(_) => "正在备份，请先停止备份或等待备份结束",
+                IndexTask::Edit => "正在更新索引，请稍后重试",
+            }
+            .into());
+        }
+        let task = Arc::new(task);
+        *active = Arc::downgrade(&task);
+        Ok(task)
+    }
+
+    fn cancel_scan(&self) -> Result<(), String> {
+        let active = self.0.lock().map_err(|e| e.to_string())?.upgrade();
+        if let Some(IndexTask::Scan(cancel)) = active.as_deref() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn cancel_backup(&self) -> Result<bool, String> {
+        let active = self.0.lock().map_err(|e| e.to_string())?.upgrade();
+        if let Some(IndexTask::Backup(cancel)) = active.as_deref() {
+            cancel.store(true, Ordering::Relaxed);
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -43,16 +79,16 @@ pub fn list_roots(state: State<'_, AppState>) -> Result<Vec<Root>, String> {
 
 #[tauri::command]
 pub fn reset_data(state: State<'_, AppState>) -> Result<(), String> {
-    if state.scanning.load(Ordering::SeqCst) {
-        return Err("正在扫描，请先停止扫描再清空数据".into());
-    }
+    let _edit = state.index_work.begin(IndexTask::Edit)?;
     state.db.reset_all()
 }
 
 #[tauri::command]
 pub fn add_roots(state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<Root>, String> {
+    let _edit = state.index_work.begin(IndexTask::Edit)?;
     let mut added = Vec::new();
-    let existing: Vec<String> = state.db.list_roots()?.into_iter().map(|r| r.path).collect();
+    let mut existing: HashSet<String> =
+        state.db.list_roots()?.into_iter().map(|r| r.path).collect();
     for raw in paths {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -64,7 +100,7 @@ pub fn add_roots(state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<R
             continue;
         }
         let value = canonical.to_string_lossy().into_owned();
-        if existing.iter().any(|p| p == &value) {
+        if !existing.insert(value.clone()) {
             continue;
         }
         added.push(state.db.add_root(&value, now_ms())?);
@@ -74,11 +110,13 @@ pub fn add_roots(state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<R
 
 #[tauri::command]
 pub fn remove_root(state: State<'_, AppState>, id: i64, purge: bool) -> Result<(), String> {
+    let _edit = state.index_work.begin(IndexTask::Edit)?;
     state.db.remove_root(id, purge)
 }
 
 #[tauri::command]
 pub fn set_root_enabled(state: State<'_, AppState>, id: i64, enabled: bool) -> Result<(), String> {
+    let _edit = state.index_work.begin(IndexTask::Edit)?;
     state.db.set_root_enabled(id, enabled)
 }
 
@@ -91,12 +129,29 @@ pub fn list_repos(
 }
 
 #[tauri::command]
-pub fn repo_icon(path: String) -> Result<Option<String>, String> {
-    let repo = Path::new(&path);
-    if !repo.is_dir() {
-        return Ok(None);
-    }
-    Ok(crate::repoicon::data_url_for(repo))
+pub async fn list_repo_page(
+    state: State<'_, AppState>,
+    query: RepoQuery,
+) -> Result<RepoPage, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.list_repo_page(&query))
+        .await
+        .map_err(|e| format!("读取仓库列表异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn repo_icon(path: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::repoicon::data_url_for(Path::new(&path)))
+        .await
+        .map_err(|e| format!("读取仓库图标异常: {e}"))
+}
+
+#[tauri::command]
+pub async fn list_backup_repos(state: State<'_, AppState>) -> Result<Vec<BackupRepo>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.list_backup_repos())
+        .await
+        .map_err(|e| format!("读取备份列表失败，{e}"))?
 }
 
 #[tauri::command]
@@ -115,9 +170,7 @@ pub fn add_backup_source(
         return Err("备份目录不存在或不是文件夹".into());
     }
     let canonical = fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
-    let probe = canonical.join(".repoloom-write-test");
-    fs::write(&probe, b"ok").map_err(|e| format!("目录不可写: {e}"))?;
-    let _ = fs::remove_file(&probe);
+    tools::check_writable(&canonical).map_err(|e| format!("无法验证备份目录可写性: {e}"))?;
 
     let trimmed = name.trim();
     let name = if trimmed.is_empty() {
@@ -162,6 +215,7 @@ pub async fn apply_backup(
     source_id: i64,
     repo_ids: Option<Vec<i64>>,
     remote_name: String,
+    target_kind: Option<BackupTargetKind>,
     push_mode: String,
     push_tags: bool,
     update_existing: bool,
@@ -172,41 +226,26 @@ pub async fn apply_backup(
     if trimmed.is_empty() {
         return Err("远端名称不能为空".into());
     }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    if trimmed.starts_with(['-', '.'])
+        || trimmed.ends_with(['.', '/'])
+        || trimmed.contains("..")
+        || trimmed.ends_with(".lock")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
-        return Err("远端名称只能使用字母、数字、点、横线和下划线".into());
+        return Err("请使用有效的 Git 远端名称，例如 backup 或 backup-files".into());
     }
     if !matches!(push_mode.as_str(), "all" | "current" | "none") {
         return Err("未知的推送模式".into());
     }
 
+    let cancel = Arc::new(AtomicBool::new(false));
+    let job = state.index_work.begin(IndexTask::Backup(cancel.clone()))?;
     let db = state.db.clone();
-    let source = db
-        .get_backup_source(source_id)?
-        .ok_or_else(|| "备份源不存在".to_string())?;
-    let repos: Vec<Repo> = match repo_ids {
-        Some(ids) => {
-            let mut selected = Vec::new();
-            for id in ids {
-                if let Some(repo) = db.get_repo(id)?
-                    && repo.status == "active"
-                {
-                    selected.push(repo);
-                }
-            }
-            selected
-        }
-        None => db.list_repos(&RepoQuery {
-            status: Some("active".into()),
-            limit: Some(5000),
-            ..Default::default()
-        })?,
-    };
-
     let options = BackupOptions {
         remote_name: trimmed.to_string(),
+        target_kind: target_kind.unwrap_or_default(),
         push_mode,
         push_tags,
         update_existing,
@@ -215,9 +254,28 @@ pub async fn apply_backup(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let total = repos.len();
-        let report =
-            backup::apply_backup(&db, &source, &repos, &options, |index, _total, result| {
+        let _job = job;
+        let source = db
+            .get_backup_source(source_id)?
+            .ok_or_else(|| "备份源不存在".to_string())?;
+        let mut repos = db.list_backup_repos()?;
+        if let Some(ids) = repo_ids {
+            let selected: HashSet<_> = ids.into_iter().collect();
+            repos.retain(|repo| selected.contains(&repo.id));
+            if repos.len() != selected.len() {
+                return Err("所选仓库已变化，请重新打开备份面板核对".to_string());
+            }
+        }
+        if repos.is_empty() {
+            return Err("至少选择一个在管仓库".to_string());
+        }
+        let report = backup::apply_backup_until_cancelled(
+            &db,
+            &source,
+            &repos,
+            &options,
+            &cancel,
+            |index, total, result| {
                 let _ = app.emit(
                     "backup:progress",
                     BackupProgress {
@@ -228,11 +286,17 @@ pub async fn apply_backup(
                         message: result.message.clone(),
                     },
                 );
-            });
+            },
+        );
         Ok(report)
     })
     .await
     .map_err(|e| format!("备份线程异常: {e}"))?
+}
+
+#[tauri::command]
+pub fn cancel_backup(state: State<'_, AppState>) -> Result<bool, String> {
+    state.index_work.cancel_backup()
 }
 
 #[tauri::command]
@@ -282,6 +346,23 @@ pub fn git_server_status(state: State<'_, AppState>) -> Result<GitServerStatus, 
 }
 
 #[tauri::command]
+pub async fn backup_receive_setting(
+    state: State<'_, AppState>,
+    source_id: i64,
+    repo_path: String,
+) -> Result<Option<String>, String> {
+    let source = state
+        .db
+        .get_backup_source(source_id)?
+        .ok_or_else(|| "备份源不存在".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        backup::receive_setting(&source, Path::new(&repo_path))
+    })
+    .await
+    .map_err(|e| format!("读取接收设置失败，{e}"))?
+}
+
+#[tauri::command]
 pub async fn clone_from_source(
     state: State<'_, AppState>,
     source_id: i64,
@@ -292,41 +373,8 @@ pub async fn clone_from_source(
         .db
         .get_backup_source(source_id)?
         .ok_or_else(|| "备份源不存在".to_string())?;
-    let repo = PathBuf::from(&repo_path);
-    let source_root =
-        std::fs::canonicalize(&source.path).unwrap_or_else(|_| PathBuf::from(&source.path));
-    let repo_canon = std::fs::canonicalize(&repo).unwrap_or(repo.clone());
-    if !repo_canon.starts_with(&source_root) {
-        return Err("只能从当前备份源克隆".into());
-    }
-    if !gitinfo::is_bare_repo(&repo_canon) {
-        return Err("源仓库不是 bare，无法作为克隆源".into());
-    }
-    let parent = PathBuf::from(&dest_parent);
-    if !parent.is_dir() {
-        return Err("目标目录不存在".into());
-    }
-    let name = repo_canon
-        .file_name()
-        .map(|n| n.to_string_lossy().trim_end_matches(".git").to_string())
-        .unwrap_or_else(|| "repo".into());
-    let target = parent.join(&name);
-    if target.exists() {
-        return Err(format!("目标已存在：{}", target.display()));
-    }
     tauri::async_runtime::spawn_blocking(move || {
-        let bin = tools::git_bin().ok_or_else(|| "未找到可用的 git".to_string())?;
-        let out = Command::new(bin)
-            .arg("clone")
-            .arg(&repo_canon)
-            .arg(&target)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .map_err(|e| format!("克隆失败: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(target.to_string_lossy().into_owned())
+        backup::clone_from_source(&source, Path::new(&repo_path), Path::new(&dest_parent))
     })
     .await
     .map_err(|e| format!("克隆线程异常: {e}"))?
@@ -348,13 +396,7 @@ pub async fn doctor(state: State<'_, AppState>) -> Result<DoctorReport, String> 
 
 #[tauri::command]
 pub fn toggle_favorite(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
-    let repo = state
-        .db
-        .get_repo(id)?
-        .ok_or_else(|| "仓库不存在".to_string())?;
-    let next = !repo.favorite;
-    state.db.set_favorite(id, next)?;
-    Ok(next)
+    state.db.toggle_favorite(id)
 }
 
 #[tauri::command]
@@ -421,77 +463,75 @@ fn remove_repo_blocking(db: &Db, id: i64, scope: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn remove_repo(state: State<'_, AppState>, id: i64, scope: String) -> Result<(), String> {
+    let edit = state.index_work.begin(IndexTask::Edit)?;
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || remove_repo_blocking(&db, id, &scope))
-        .await
-        .map_err(|e| format!("移除线程异常: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _edit = edit;
+        remove_repo_blocking(&db, id, &scope)
+    })
+    .await
+    .map_err(|e| format!("移除线程异常: {e}"))?
 }
 
 #[tauri::command]
 pub fn cancel_scan(state: State<'_, AppState>) -> Result<(), String> {
-    state.cancel.store(true, Ordering::SeqCst);
-    Ok(())
+    state.index_work.cancel_scan()
 }
 
 fn refresh_for(db: &Db, id: i64) -> Result<Repo, String> {
     let repo = db.get_repo(id)?.ok_or_else(|| "仓库不存在".to_string())?;
     let path = Path::new(&repo.path);
-    if !path.is_dir() {
-        db.set_status(id, "missing")?;
-        return db.get_repo(id)?.ok_or_else(|| "仓库不存在".to_string());
+    if let Some(root) = &repo.root_path
+        && !Path::new(root).is_dir()
+    {
+        return Err("监控目录当前不可用，已保留原索引".into());
     }
-    match gitinfo::probe(path) {
-        Some(probe) => {
-            db.upsert_many(&[(probe, repo.root_id)], now_ms())?;
+    if let Some(probe) = gitinfo::probe(path) {
+        db.upsert_many(&[(probe, repo.root_id)], now_ms())?;
+    } else {
+        let marker = if repo.kind == "bare" { "HEAD" } else { ".git" };
+        if path.join(marker).try_exists().unwrap_or(true) {
+            return Err("无法读取 Git 仓库，已保留原索引".into());
         }
-        None => {
-            db.set_status(id, "missing")?;
-        }
+        db.set_status(id, "missing")?;
     }
     db.get_repo(id)?.ok_or_else(|| "仓库不存在".to_string())
 }
 
 #[tauri::command]
 pub async fn refresh_repo(state: State<'_, AppState>, id: i64) -> Result<Repo, String> {
+    let edit = state.index_work.begin(IndexTask::Edit)?;
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || refresh_for(&db, id))
-        .await
-        .map_err(|e| format!("刷新线程异常: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _edit = edit;
+        refresh_for(&db, id)
+    })
+    .await
+    .map_err(|e| format!("刷新线程异常: {e}"))?
 }
 
 fn detail_for(db: &Db, id: i64) -> Result<RepoDetail, String> {
-    let repo = db.get_repo(id)?.ok_or_else(|| "仓库不存在".to_string())?;
+    let mut repo = db.get_repo(id)?.ok_or_else(|| "仓库不存在".to_string())?;
     let path = Path::new(&repo.path);
-
-    let (remotes, branches, commits, disk_size): (
-        Vec<Remote>,
-        Vec<BranchInfo>,
-        Vec<CommitInfo>,
-        i64,
-    ) = match gitinfo::resolve_git_dir(path) {
+    let (remotes, branches, commits) = match gitinfo::resolve_git_dir(path) {
         Some((gitdir, kind)) => {
             let remotes = gitinfo::remotes(&gitdir);
             let branches = gitinfo::branches(path, &gitdir, &kind, repo.branch.as_deref());
             let commits = gitinfo::commits(path, &gitdir, &kind, 12);
-            let disk_size = gitinfo::dir_size(&gitdir) as i64;
-            db.set_metrics(
-                id,
-                branches.len() as i64,
-                gitinfo::tag_count(&gitdir, path, &kind),
-                disk_size,
-            )?;
-            (remotes, branches, commits, disk_size)
+            repo.branch_count = branches.len() as i64;
+            repo.tag_count = gitinfo::tag_count(&gitdir, path, &kind);
+            (remotes, branches, commits)
         }
-        None => (Vec::new(), Vec::new(), Vec::new(), repo.git_bytes),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
 
-    let refreshed = db.get_repo(id)?.unwrap_or(repo);
     Ok(RepoDetail {
-        repo: refreshed,
+        // Keep all four sizes from the same scan. Refresh explicitly to remeasure.
+        disk_size: repo.git_bytes,
+        repo,
         remotes,
         branches,
         commits,
-        disk_size,
     })
 }
 
@@ -619,155 +659,19 @@ pub async fn scan(
     state: State<'_, AppState>,
     root_ids: Option<Vec<i64>>,
 ) -> Result<ScanSummary, String> {
-    if state.scanning.swap(true, Ordering::SeqCst) {
-        return Err("已有扫描任务正在进行".to_string());
-    }
-    state.cancel.store(false, Ordering::SeqCst);
-
+    let cancel = Arc::new(AtomicBool::new(false));
+    let scan = state.index_work.begin(IndexTask::Scan(cancel.clone()))?;
     let db = state.db.clone();
-    let scanning = state.scanning.clone();
-    let cancel = state.cancel.clone();
-    let handle = app.clone();
-
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let outcome = do_scan(&handle, db, root_ids, cancel);
-        scanning.store(false, Ordering::SeqCst);
-        outcome
+    tauri::async_runtime::spawn_blocking(move || {
+        let _scan = scan;
+        let summary = scanner::scan(&db, root_ids.as_deref(), &cancel, |progress| {
+            let _ = app.emit("scan:progress", progress);
+        })?;
+        let _ = app.emit("scan:finished", &summary);
+        Ok(summary)
     })
-    .await;
-
-    state.scanning.store(false, Ordering::SeqCst);
-    result.map_err(|e| format!("扫描线程异常: {e}"))?
-}
-
-fn do_scan(
-    app: &AppHandle,
-    db: Arc<Db>,
-    root_ids: Option<Vec<i64>>,
-    cancel: Arc<AtomicBool>,
-) -> Result<ScanSummary, String> {
-    if tools::git_bin().is_none() {
-        return Err(
-            "未找到可用的 git，无法读取仓库信息。请打开“环境自检”查看修复建议。".to_string(),
-        );
-    }
-    let started = Instant::now();
-    let started_ms = now_ms();
-
-    let all_roots = db.list_roots()?;
-    let selected: Vec<Root> = all_roots
-        .into_iter()
-        .filter(|r| {
-            root_ids
-                .as_ref()
-                .map(|ids| ids.contains(&r.id))
-                .unwrap_or(r.enabled)
-        })
-        .collect();
-
-    if selected.is_empty() {
-        return Err("没有可扫描的目录，请先添加一个目录".to_string());
-    }
-
-    let ignored = db.ignored_set()?;
-    let mut found_paths: HashSet<String> = HashSet::new();
-    let mut probes: Vec<(Probe, Option<i64>)> = Vec::new();
-    let scanned_root_ids: Vec<i64> = selected.iter().map(|r| r.id).collect();
-
-    for root in &selected {
-        let root_path = Path::new(&root.path);
-        let _ = app.emit(
-            "scan:progress",
-            ScanProgress {
-                phase: "discover".into(),
-                root: Some(root.path.clone()),
-                current: 0,
-                total: 0,
-                repo: None,
-            },
-        );
-
-        let mut paths = scanner::discover(root_path, 10, &cancel);
-        paths.retain(|path| !ignored.contains(path.to_string_lossy().as_ref()));
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let total = paths.len();
-        let counter = AtomicUsize::new(0);
-
-        let collected: Vec<Probe> = paths
-            .par_iter()
-            .filter_map(|path| {
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                let probe = gitinfo::probe(path);
-                let done = counter.fetch_add(1, Ordering::Relaxed) + 1;
-                if done.is_multiple_of(15) || done == total {
-                    let _ = app.emit(
-                        "scan:progress",
-                        ScanProgress {
-                            phase: "probe".into(),
-                            root: Some(root.path.clone()),
-                            current: done,
-                            total,
-                            repo: Some(path.to_string_lossy().into_owned()),
-                        },
-                    );
-                }
-                probe
-            })
-            .collect();
-
-        for probe in collected {
-            found_paths.insert(probe.path.clone());
-            probes.push((probe, Some(root.id)));
-        }
-        db.touch_root_scan(root.id, now_ms())?;
-    }
-
-    let (added, updated) = if probes.is_empty() {
-        (0, 0)
-    } else {
-        db.upsert_many(&probes, started_ms)?
-    };
-    let missing = db.mark_missing(&scanned_root_ids, &found_paths)?;
-
-    let duration_ms = started.elapsed().as_millis() as i64;
-    let canceled = cancel.load(Ordering::Relaxed);
-    db.record_scan(
-        started_ms,
-        duration_ms,
-        &scanned_root_ids
-            .iter()
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(","),
-        added,
-        updated,
-        missing,
-    )?;
-
-    let summary = ScanSummary {
-        added,
-        updated,
-        missing,
-        found: probes.len() as i64,
-        duration_ms: duration_ms as u64,
-        canceled,
-    };
-    let _ = app.emit(
-        "scan:progress",
-        ScanProgress {
-            phase: "done".into(),
-            root: None,
-            current: probes.len(),
-            total: probes.len(),
-            repo: None,
-        },
-    );
-    let _ = app.emit("scan:finished", &summary);
-    Ok(summary)
+    .await
+    .map_err(|e| format!("扫描线程异常: {e}"))?
 }
 
 #[tauri::command]
@@ -809,5 +713,56 @@ pub fn app_info() -> AppInfo {
             .map(|home| home.to_string_lossy().into_owned())
             .unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_backup_is_isolated_and_keeps_exclusivity_until_the_worker_finishes() {
+        let work = IndexWork::default();
+        assert!(!work.cancel_backup().unwrap());
+        let flag = Arc::new(AtomicBool::new(false));
+        let job = work.begin(IndexTask::Backup(flag.clone())).unwrap();
+        work.cancel_scan().unwrap();
+        assert!(!flag.load(Ordering::Relaxed));
+        assert!(work.cancel_backup().unwrap());
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(work.begin(IndexTask::Edit).is_err());
+        assert!(work.begin(IndexTask::Backup(Default::default())).is_err());
+        drop(job);
+        let next = Arc::new(AtomicBool::new(false));
+        let _scan = work.begin(IndexTask::Scan(next.clone())).unwrap();
+        assert!(!work.cancel_backup().unwrap());
+        assert!(!next.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn index_writes_are_exclusive_until_the_last_worker_exits() {
+        let work = IndexWork::default();
+        let edit = work.begin(IndexTask::Edit).unwrap();
+        let worker = edit.clone();
+        drop(edit);
+        assert!(work.begin(IndexTask::Edit).is_err());
+        assert!(work.begin(IndexTask::Scan(Default::default())).is_err());
+        work.cancel_scan().unwrap();
+        assert!(work.begin(IndexTask::Edit).is_err());
+        drop(worker);
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let scan = work.begin(IndexTask::Scan(flag.clone())).unwrap();
+        assert!(work.begin(IndexTask::Edit).is_err());
+        assert!(work.begin(IndexTask::Scan(Default::default())).is_err());
+        work.cancel_scan().unwrap();
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(work.begin(IndexTask::Edit).is_err());
+        drop(scan);
+
+        work.cancel_scan().unwrap();
+        let next = Arc::new(AtomicBool::new(false));
+        let _scan = work.begin(IndexTask::Scan(next.clone())).unwrap();
+        assert!(!next.load(Ordering::Relaxed));
     }
 }

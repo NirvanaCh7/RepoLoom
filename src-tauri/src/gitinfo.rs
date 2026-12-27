@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::models::{BranchInfo, CommitInfo, Remote};
 
@@ -30,7 +31,7 @@ pub struct Probe {
     pub size_bytes: i64,
 }
 
-fn run_git(path: &Path, gitdir: &Path, kind: &str, args: &[&str]) -> Option<String> {
+fn run_git_bytes(path: &Path, gitdir: &Path, kind: &str, args: &[&str]) -> Option<Vec<u8>> {
     let bin = crate::tools::git_bin()?;
     let mut cmd = Command::new(bin);
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
@@ -46,7 +47,12 @@ fn run_git(path: &Path, gitdir: &Path, kind: &str, args: &[&str]) -> Option<Stri
     if !out.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    Some(out.stdout)
+}
+
+fn run_git(path: &Path, gitdir: &Path, kind: &str, args: &[&str]) -> Option<String> {
+    let bytes = run_git_bytes(path, gitdir, kind, args)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Returns (git dir, kind). Kind is `worktree` or `bare`.
@@ -75,7 +81,7 @@ pub fn resolve_git_dir(path: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
-fn read_head(gitdir: &Path) -> (Option<String>, Option<String>) {
+pub(crate) fn read_head(gitdir: &Path) -> (Option<String>, Option<String>) {
     let head = fs::read_to_string(gitdir.join("HEAD")).unwrap_or_default();
     let value = head.trim();
     if let Some(reference) = value.strip_prefix("ref: refs/heads/") {
@@ -99,7 +105,11 @@ fn section_name(line: &str) -> Option<String> {
 
 /// Parse remotes out of a git config file. Returns (name, url) pairs in file order.
 pub fn parse_remotes(gitdir: &Path) -> Vec<(String, String)> {
-    let config = match fs::read_to_string(gitdir.join("config")) {
+    // A linked worktree has its own HEAD and index, but shares the main config.
+    let common = fs::read_to_string(gitdir.join("commondir"))
+        .map(|rel| gitdir.join(rel.trim_end()))
+        .unwrap_or_else(|_| gitdir.to_path_buf());
+    let config = match fs::read_to_string(common.join("config")) {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -121,10 +131,23 @@ pub fn parse_remotes(gitdir: &Path) -> Vec<(String, String)> {
         if let Some((key, value)) = line.split_once('=')
             && key.trim() == "url"
         {
-            let url = value.trim().to_string();
             if out.iter().any(|(n, _)| n == &name) {
                 continue;
             }
+            let raw = value.trim();
+            // Let Git handle quoting, e.g. a backup volume named "Disk #1".
+            let url = if raw.contains(['"', '\\']) {
+                run_git(
+                    gitdir,
+                    gitdir,
+                    "bare",
+                    &["config", "--local", "--get", &format!("remote.{name}.url")],
+                )
+                .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+                .unwrap_or_else(|| raw.to_owned())
+            } else {
+                raw.to_owned()
+            };
             out.push((name, url));
         }
     }
@@ -197,7 +220,9 @@ pub fn split_remote_url(url: &str) -> (Option<String>, Option<String>, Option<St
     }
 
     if cleaned.starts_with("file://") {
-        return local_remote_parts(cleaned);
+        return local_path_from_url(cleaned)
+            .map(|path| local_remote_parts(&path.to_string_lossy()))
+            .unwrap_or_else(|| local_remote_parts(cleaned));
     }
 
     let rest = cleaned.split("://").nth(1).unwrap_or("");
@@ -214,22 +239,38 @@ pub fn split_remote_url(url: &str) -> (Option<String>, Option<String>, Option<St
 
 /// Resolve a local filesystem remote (absolute, relative, `~`, `file://`).
 pub fn local_path_from_url(url: &str) -> Option<PathBuf> {
-    let cleaned = url
-        .trim()
-        .strip_prefix("file://localhost")
-        .or_else(|| url.trim().strip_prefix("file://"))
-        .unwrap_or_else(|| url.trim());
-    if cleaned.is_empty() {
+    if url.is_empty() || url != url.trim() || url.chars().any(char::is_control) {
         return None;
     }
+    if let Some(uri) = url.strip_prefix("file://") {
+        let (host, path) = uri.split_once('/')?;
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        // Git decodes file URLs before resolving symlinks and "..". Validate
+        // precisely that path rather than treating "%20" as a literal folder.
+        let decoded = percent_encoding::percent_decode_str(path)
+            .decode_utf8()
+            .ok()?;
+        if decoded.chars().any(char::is_control) || decoded.starts_with(['/', '\\']) {
+            return None;
+        }
+        #[cfg(windows)]
+        let local = PathBuf::from(decoded.as_ref());
+        #[cfg(not(windows))]
+        let local = PathBuf::from("/").join(decoded.as_ref());
+        return local.is_absolute().then_some(local);
+    }
+    let cleaned = url;
     if cleaned.contains("://") {
         return None;
     }
     if let Some((host, path)) = cleaned.split_once(':') {
-        let drive = host.len() == 1
+        let drive = cfg!(windows)
+            && host.len() == 1
             && host.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            && (path.starts_with('\\') || path.starts_with('/'));
-        if !drive && (host.contains('@') || (!host.contains('/') && !path.starts_with('/'))) {
+            && path.starts_with(['\\', '/']);
+        if !drive && !host.contains('/') {
             return None; // scp-like remote, not a local path
         }
     }
@@ -286,166 +327,165 @@ fn finish(host: String, path: &str) -> (Option<String>, Option<String>, Option<S
 }
 
 pub fn probe(path: &Path) -> Option<Probe> {
+    probe_for_scan(path, &AtomicBool::new(false), None)
+}
+
+pub(crate) fn probe_for_scan(
+    path: &Path,
+    cancel: &AtomicBool,
+    previous: Option<&CommitInfo>,
+) -> Option<Probe> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let (gitdir, kind) = resolve_git_dir(path)?;
-    let name = match kind.as_str() {
-        "bare" => path
-            .file_name()
-            .map(|n| n.to_string_lossy().trim_end_matches(".git").to_string())
-            .unwrap_or_default(),
-        _ => path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut p = Probe {
+        path: path.to_string_lossy().into_owned(),
+        name: if kind == "bare" {
+            name.trim_end_matches(".git").to_string()
+        } else {
+            name.into_owned()
+        },
+        kind,
+        ..Default::default()
     };
 
     let remotes = parse_remotes(&gitdir);
-    let origin = remotes
+    if let Some((_, url)) = remotes
         .iter()
         .find(|(n, _)| n == "origin")
-        .or_else(|| remotes.first());
-    let (remote_url, remote_host, remote_owner, remote_name) = match origin {
-        Some((_, url)) => {
-            let (host, owner, repo) = split_remote_url(url);
-            (Some(url.clone()), host, owner, repo)
-        }
-        None => (None, None, None, None),
-    };
-
-    let (branch, detached_sha) = read_head(&gitdir);
-
-    let mut head_sha = detached_sha;
-    let mut head_subject = None;
-    let mut head_author = None;
-    let mut last_commit_at = None;
-
-    if let Some(log) = run_git(
-        path,
-        &gitdir,
-        &kind,
-        &[
-            "log",
-            "-1",
-            "--no-decorate",
-            "--format=%H\u{1f}%an\u{1f}%ae\u{1f}%at\u{1f}%s",
-        ],
-    ) {
-        let line = log.lines().next().unwrap_or("").trim();
-        let parts: Vec<&str> = line.split('\u{1f}').collect();
-        if parts.len() >= 5 {
-            head_sha = Some(parts[0].to_string());
-            head_author = Some(parts[1].to_string());
-            last_commit_at = parts[3].parse::<i64>().ok().map(|s| s * 1000);
-            head_subject = Some(parts[4].to_string());
-        }
+        .or_else(|| remotes.first())
+    {
+        (p.remote_host, p.remote_owner, p.remote_name) = split_remote_url(url);
+        p.remote_url = Some(url.clone());
     }
 
-    let mut dirty_files = 0i64;
-    let mut ahead = 0i64;
-    let mut behind = 0i64;
-    if kind != "bare"
-        && let Some(status) = run_git(
-            path,
-            &gitdir,
-            &kind,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-b",
-                "--untracked-files=normal",
-                "--ignore-submodules=dirty",
-            ],
-        )
-    {
-        for line in status.lines() {
-            if line.starts_with("## ") {
-                if let Some(idx) = line.find("ahead ") {
-                    ahead = line[idx + 6..]
-                        .split(|c: char| !c.is_ascii_digit())
-                        .next()
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .unwrap_or(0);
-                }
-                if let Some(idx) = line.find("behind ") {
-                    behind = line[idx + 7..]
-                        .split(|c: char| !c.is_ascii_digit())
-                        .next()
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .unwrap_or(0);
-                }
-            } else if !line.trim().is_empty() {
-                dirty_files += 1;
+    if p.kind == "bare" {
+        (p.branch, p.head_sha) = read_head(&gitdir);
+    } else {
+        read_worktree(path, &gitdir, &mut p, cancel)?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+
+    // A commit's metadata is immutable. Never reuse status, sizes or reference counts.
+    let cached = previous.filter(|old| p.head_sha.as_deref() == Some(&old.sha));
+    if let Some(head) = cached.cloned().or_else(|| {
+        if p.kind != "bare" && p.head_sha.is_none() {
+            return None; // unborn branch
+        }
+        commits(path, &gitdir, &p.kind, 1).into_iter().next()
+    }) {
+        p.head_sha = Some(head.sha);
+        p.head_author = Some(head.author);
+        p.head_subject = Some(head.subject);
+        p.last_commit_at = Some(head.at);
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let refs = run_git_bytes(
+        path,
+        &gitdir,
+        &p.kind,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/tags",
+        ],
+    )?;
+    for name in refs.split(|b| *b == b'\n') {
+        if name.starts_with(b"refs/heads/") {
+            p.branch_count += 1;
+        } else if name.starts_with(b"refs/tags/") {
+            p.tag_count += 1;
+        }
+    }
+    p.git_bytes = dir_size(&gitdir, cancel) as i64;
+    p.size_bytes = p.git_bytes + p.code_bytes + p.untracked_bytes + p.ignored_bytes;
+    (!cancel.load(Ordering::Relaxed)).then_some(p)
+}
+
+fn read_worktree(path: &Path, gitdir: &Path, p: &mut Probe, cancel: &AtomicBool) -> Option<()> {
+    // -z keeps filenames unquoted. A rename/copy has a second record for the source path.
+    let status = run_git_bytes(
+        path,
+        gitdir,
+        &p.kind,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--ahead-behind",
+            "--untracked-files=normal",
+            "--ignored=matching",
+            "--ignore-submodules=dirty",
+        ],
+    )?;
+    let mut records = status.split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(oid) = record.strip_prefix(b"# branch.oid ") {
+            if oid != b"(initial)" {
+                p.head_sha = Some(String::from_utf8_lossy(oid).into_owned());
+            }
+        } else if let Some(branch) = record.strip_prefix(b"# branch.head ") {
+            if branch != b"(detached)" {
+                p.branch = Some(String::from_utf8_lossy(branch).into_owned());
+            }
+        } else if let Some(ab) = record.strip_prefix(b"# branch.ab +")
+            && let Some((ahead, behind)) = std::str::from_utf8(ab).ok()?.split_once(" -")
+        {
+            p.ahead = ahead.parse().unwrap_or(0);
+            p.behind = behind.parse().unwrap_or(0);
+        } else if let Some(ignored) = record.strip_prefix(b"! ") {
+            p.ignored_bytes += listed_size(path, ignored, cancel);
+        } else if matches!(record.first(), Some(b'1' | b'2' | b'u' | b'?')) {
+            p.dirty_files += 1;
+            if record.starts_with(b"2 ") {
+                records.next();
             }
         }
     }
 
-    // Branch/tag counts are resolved lazily when a repo's detail is opened.
-    let branch_count = if branch.is_some() { 1 } else { 0 };
-    let tag_count = 0;
-
-    // Size breakdown:
-    //   code      = tracked files currently checked out in the worktree
-    //   untracked = files not in the index and not ignored
-    //   ignored   = ignored build artifacts / caches (node_modules, target, ...)
-    //   git       = the .git directory (objects, refs, local LFS cache)
-    // total is their sum, i.e. the approximate on-disk footprint of the repo.
-    let git_bytes = dir_size(&gitdir) as i64;
-    let (code_bytes, untracked_bytes, ignored_bytes) = if kind == "bare" {
-        (0, 0, 0)
-    } else {
-        let tracked = run_git(path, &gitdir, &kind, &["ls-files", "-z"]).unwrap_or_default();
-        let untracked = run_git(
-            path,
-            &gitdir,
-            &kind,
-            &["ls-files", "-z", "-o", "--exclude-standard", "--directory"],
-        )
-        .unwrap_or_default();
-        let ignored = run_git(
-            path,
-            &gitdir,
-            &kind,
-            &[
-                "ls-files",
-                "-z",
-                "-o",
-                "-i",
-                "--exclude-standard",
-                "--directory",
-            ],
-        )
-        .unwrap_or_default();
-        (
-            sum_listed_size(path, &tracked),
-            sum_listed_size(path, &untracked),
-            sum_listed_size(path, &ignored),
-        )
-    };
-    let size_bytes = git_bytes + code_bytes + untracked_bytes + ignored_bytes;
-
-    Some(Probe {
-        path: path.to_string_lossy().into_owned(),
-        name,
-        kind,
-        remote_url,
-        remote_host,
-        remote_owner,
-        remote_name,
-        branch,
-        head_sha,
-        head_subject,
-        head_author,
-        last_commit_at,
-        dirty_files,
-        ahead,
-        behind,
-        branch_count,
-        tag_count,
-        git_bytes,
-        code_bytes,
-        untracked_bytes,
-        ignored_bytes,
-        size_bytes,
-    })
+    // Enumerate individual untracked files. Walking a collapsed '? dir/' would
+    // count ignored children twice. -t distinguishes index entries from '?'.
+    let files = run_git_bytes(
+        path,
+        gitdir,
+        &p.kind,
+        &[
+            "ls-files",
+            "-z",
+            "-t",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    let mut last_tracked = None;
+    for record in files.split(|b| *b == 0) {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(name) = record.strip_prefix(b"? ") {
+            p.untracked_bytes += listed_size(path, name, cancel);
+        } else if let Some(name) = record.get(2..)
+            && last_tracked != Some(name)
+        {
+            // Multiple index stages of a merge conflict refer to the same file.
+            last_tracked = Some(name);
+            p.code_bytes += listed_size(path, name, cancel);
+        }
+    }
+    Some(())
 }
 
 pub fn remotes(gitdir: &Path) -> Vec<Remote> {
@@ -475,7 +515,7 @@ pub fn branches(path: &Path, gitdir: &Path, kind: &str, current: Option<&str>) -
         .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\u{1f}').collect();
+            let parts: Vec<&str> = line.splitn(4, '\u{1f}').collect();
             if parts.len() < 3 {
                 return None;
             }
@@ -512,7 +552,7 @@ pub fn commits(path: &Path, gitdir: &Path, kind: &str, limit: usize) -> Vec<Comm
     out.lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\u{1f}').collect();
+            let parts: Vec<&str> = line.splitn(4, '\u{1f}').collect();
             if parts.len() < 4 {
                 return None;
             }
@@ -537,39 +577,41 @@ pub fn tag_count(gitdir: &Path, path: &Path, kind: &str) -> i64 {
     .unwrap_or(0)
 }
 
-/// Sums the on-disk size of NUL-separated paths from `git ls-files`.
-/// Directory entries (trailing slash, produced by `--directory`) are walked once.
-fn sum_listed_size(root: &Path, output: &str) -> i64 {
-    let mut total = 0u64;
-    for entry in output.split('\0') {
-        if entry.is_empty() {
-            continue;
-        }
-        let rel = entry.trim_end_matches('/');
-        let full = root.join(rel);
-        if entry.ends_with('/') {
-            total += dir_size(&full);
-        } else if let Ok(meta) = fs::symlink_metadata(&full)
-            && (meta.is_file() || meta.file_type().is_symlink())
-        {
-            total += meta.len();
-        }
+fn listed_size(root: &Path, entry: &[u8], cancel: &AtomicBool) -> i64 {
+    let name = entry.strip_suffix(b"/").unwrap_or(entry);
+    #[cfg(unix)]
+    let full = {
+        use std::os::unix::ffi::OsStrExt;
+        root.join(std::ffi::OsStr::from_bytes(name))
+    };
+    #[cfg(not(unix))]
+    let full = root.join(String::from_utf8_lossy(name).as_ref());
+    let Ok(meta) = fs::symlink_metadata(&full) else {
+        return 0;
+    };
+    if meta.is_file() || meta.is_symlink() {
+        meta.len() as i64
+    } else if meta.is_dir() && entry.ends_with(b"/") {
+        dir_size(&full, cancel) as i64
+    } else {
+        0
     }
-    total as i64
 }
 
-pub fn dir_size(root: &Path) -> u64 {
+fn dir_size(root: &Path, cancel: &AtomicBool) -> u64 {
     let mut stack = vec![root.to_path_buf()];
     let mut total = 0u64;
     while let Some(dir) = stack.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
         };
         for entry in entries.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return 0;
+            }
             match entry.file_type() {
                 Ok(ft) if ft.is_dir() => stack.push(entry.path()),
-                Ok(ft) if ft.is_file() => {
+                Ok(ft) if ft.is_file() || ft.is_symlink() => {
                     if let Ok(meta) = entry.metadata() {
                         total += meta.len();
                     }
@@ -583,7 +625,29 @@ pub fn dir_size(root: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::split_remote_url;
+    use super::{local_path_from_url, split_remote_url};
+    use std::path::Path;
+
+    #[test]
+    fn file_urls_decode_once_and_other_hosts_are_never_relative_directories() {
+        let path = std::env::temp_dir().join("资料 #1").join("%20");
+        let url = tauri::Url::from_file_path(&path).unwrap();
+        assert_eq!(local_path_from_url(url.as_str()).as_ref(), Some(&path));
+        assert_eq!(
+            local_path_from_url("../%20").as_deref(),
+            Some(Path::new("../%20"))
+        );
+        for invalid in [
+            "file://elsewhere/root",
+            "file://localhost.example/test",
+            "file:///a%00b",
+            "host:/repo",
+            "ssh://host/repo",
+            "repo\n",
+        ] {
+            assert_eq!(local_path_from_url(invalid), None, "{invalid}");
+        }
+    }
 
     #[test]
     fn local_paths_are_not_missing_remotes() {

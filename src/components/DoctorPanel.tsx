@@ -11,11 +11,13 @@ interface DoctorPanelProps {
 const STATUS_TEXT: Record<ToolCheck["status"], string> = {
   ok: "正常",
   warn: "注意",
+  error: "异常",
   missing: "缺失",
 };
 
 export function DoctorPanel({ report, loading, onClose, onRefresh }: DoctorPanelProps) {
   const passed = report ? report.checks.filter((check) => check.status === "ok").length : 0;
+  const errors = report?.checks.filter((check) => check.status === "error").length ?? 0;
 
   return (
     <>
@@ -24,7 +26,7 @@ export function DoctorPanel({ report, loading, onClose, onRefresh }: DoctorPanel
         <header className="modal-head">
           <div>
             <h2>环境自检</h2>
-            <p>扫描依赖 git；GitHub 跟踪依赖 gh 与登录态</p>
+            <p>检查 Git、非裸仓库推送、可选工具及本地索引状态</p>
           </div>
           <button className="icon-btn close" onClick={onClose} title="关闭">
             <Icon name="close" size={16} />
@@ -57,6 +59,8 @@ export function DoctorPanel({ report, loading, onClose, onRefresh }: DoctorPanel
           <span>
             {report
               ? `${passed}/${report.checks.length} 项通过` +
+                (report.warnings > 0 ? ` · ${report.warnings} 项注意` : "") +
+                (errors > 0 ? ` · ${errors} 项异常` : "") +
                 (report.missing > 0 ? ` · ${report.missing} 项缺失` : "")
               : "等待检测"}
           </span>

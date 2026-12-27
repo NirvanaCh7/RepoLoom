@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, onScanFinished, onScanProgress } from "./api";
-import type { DoctorReport, FilterKey, IgnoredPath, Repo, Root, ScanProgress, Stats, ViewMode } from "./types";
+import { api, onScanProgress } from "./api";
+import type { DoctorReport, FilterKey, IgnoredPath, Repo, RepoPage, Root, ScanProgress, Stats, ViewMode } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { RepoTable } from "./components/RepoTable";
+import { RepoPagination } from "./components/RepoPagination";
 import { RepoCards } from "./components/RepoCards";
 import { RepoDetailPanel } from "./components/RepoDetailPanel";
 import { DoctorPanel } from "./components/DoctorPanel";
@@ -24,6 +25,8 @@ interface Toast {
 }
 
 const VIEW_KEY = "repoloom.view";
+const PAGE_SIZE = 100;
+const EMPTY_PAGE: RepoPage = { repos: [], total: 0, withRemote: 0, offset: 0 };
 
 function readViewMode(): ViewMode {
   try {
@@ -35,7 +38,12 @@ function readViewMode(): ViewMode {
 
 export default function App() {
   const [roots, setRoots] = useState<Root[]>([]);
-  const [repos, setRepos] = useState<Repo[]>([]);
+  const [page, setPage] = useState<RepoPage>(EMPTY_PAGE);
+  const [offset, setOffset] = useState(0);
+  const [pageLoading, setPageLoading] = useState(true);
+  const [pageFailed, setPageFailed] = useState(false);
+  const [baseFailed, setBaseFailed] = useState(false);
+  const { repos } = page;
   const [stats, setStats] = useState<Stats | null>(null);
   const [home, setHome] = useState("");
 
@@ -48,6 +56,7 @@ export default function App() {
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [tick, setTick] = useState(0);
@@ -68,6 +77,7 @@ export default function App() {
   const [ignoredLoading, setIgnoredLoading] = useState(false);
 
   const autoScanned = useRef(false);
+  const scanInFlight = useRef(false);
   const setupShown = useRef(false);
   const doctorAlerted = useRef(false);
 
@@ -138,18 +148,30 @@ export default function App() {
       setRoots(rootList);
       setStats(statData);
       setRootsLoaded(true);
+      setBaseFailed(false);
     } catch (error) {
+      setBaseFailed(true);
       notify(String(error), "error");
     }
   }, [notify]);
 
   const runScan = useCallback(
     async (ids?: number[], silent = false) => {
+      if (scanInFlight.current) return;
+      scanInFlight.current = true;
       setScanning(true);
       setProgress(null);
       try {
         const summary = await api.scan(ids);
-        if (!silent || summary.added > 0 || summary.missing > 0) {
+        if (summary.canceled) {
+          notify("已取消扫描，原索引保持不变");
+          return;
+        }
+        if (summary.incompleteRoots.length > 0) {
+          const [first] = summary.incompleteRoots;
+          const count = summary.incompleteRoots.length;
+          notify(`未完整读取 ${first}${count > 1 ? ` 等 ${count} 个目录` : ""}，已保留未确认的仓库`, "error");
+        } else if (!silent || summary.added > 0 || summary.missing > 0) {
           notify(
             `扫描完成：新增 ${summary.added} · 更新 ${summary.updated} · 缺失 ${summary.missing}，用时 ${(
               summary.durationMs / 1000
@@ -161,12 +183,24 @@ export default function App() {
       } catch (error) {
         notify(String(error), "error");
       } finally {
+        scanInFlight.current = false;
         setScanning(false);
+        setCanceling(false);
         setProgress(null);
       }
     },
     [loadBase, notify],
   );
+
+  const cancelScan = async () => {
+    setCanceling(true);
+    try {
+      await api.cancelScan();
+    } catch (error) {
+      setCanceling(false);
+      notify(String(error), "error");
+    }
+  };
 
   useEffect(() => {
     api
@@ -186,49 +220,61 @@ export default function App() {
   }, [loadBase, loadDoctor]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 220);
+    if (search.trim() === debouncedSearch) return;
+    const timer = window.setTimeout(() => {
+      setOffset(0);
+      setDebouncedSearch(search.trim());
+    }, 220);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [search, debouncedSearch]);
 
   useEffect(() => {
     let canceled = false;
+    setPageLoading(true);
     api
-      .listRepos({
+      .listRepoPage({
         search: debouncedSearch,
         favoriteOnly: filter === "favorite",
         dirtyOnly: filter === "dirty",
         status: filter === "missing" ? "missing" : "active",
         rootId: activeRootId,
         sort,
+        limit: PAGE_SIZE,
+        offset,
       })
-      .then((list) => {
-        if (!canceled) setRepos(list);
+      .then((result) => {
+        if (canceled) return;
+        setPage(result);
+        setPageFailed(false);
+        if (result.offset !== offset) setOffset(result.offset);
       })
-      .catch((error) => notify(String(error), "error"));
+      .catch((error) => {
+        if (canceled) return;
+        setPageFailed(true);
+        notify(String(error), "error");
+      })
+      .finally(() => {
+        if (!canceled) setPageLoading(false);
+      });
     return () => {
       canceled = true;
     };
-  }, [debouncedSearch, filter, activeRootId, sort, tick, notify]);
+  }, [debouncedSearch, filter, activeRootId, sort, offset, tick, notify]);
 
   useEffect(() => {
+    let disposed = false;
     let unProgress: UnlistenFn | undefined;
-    let unFinished: UnlistenFn | undefined;
-    onScanProgress((payload) => setProgress(payload))
-      .then((fn) => {
-        unProgress = fn;
-      })
-      .catch(() => {});
-    onScanFinished(() => {
-      setScanning(false);
-      setTick((value) => value + 1);
+    onScanProgress((payload) => {
+      if (scanInFlight.current) setProgress(payload);
     })
       .then((fn) => {
-        unFinished = fn;
+        if (disposed) fn();
+        else unProgress = fn;
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       unProgress?.();
-      unFinished?.();
     };
   }, []);
 
@@ -275,8 +321,11 @@ export default function App() {
 
   const addPathsAndScan = useCallback(
     async (paths: string[]) => {
+      if (scanInFlight.current) {
+        notify("正在扫描，请在扫描结束后添加目录", "error");
+        return 0;
+      }
       const added = await api.addRoots(paths);
-      setTick((value) => value + 1);
       await loadBase();
       if (added.length === 0) {
         notify("这些目录已经在监控列表中", "error");
@@ -333,7 +382,9 @@ export default function App() {
       setResetting(true);
       await api.resetData();
       setRoots([]);
-      setRepos([]);
+      setPage(EMPTY_PAGE);
+      setOffset(0);
+      setTick((value) => value + 1);
       setStats(null);
       setSelectedId(null);
       setActiveRootId(null);
@@ -373,7 +424,10 @@ export default function App() {
     if (!confirmed) return;
     try {
       await api.removeRoot(root.id, false);
-      if (activeRootId === root.id) setActiveRootId(null);
+      if (activeRootId === root.id) {
+        setActiveRootId(null);
+        setOffset(0);
+      }
       setTick((value) => value + 1);
       await loadBase();
       notify("已移除监控目录");
@@ -391,36 +445,35 @@ export default function App() {
     }
   };
 
-  const handleFavorite = async (repo: Repo) => {
+  const handleFavorite = useCallback(async (repo: Repo) => {
     try {
-      const favorite = await api.toggleFavorite(repo.id);
-      setRepos((list) =>
-        list.map((item) => (item.id === repo.id ? { ...item, favorite } : item)),
-      );
+      await api.toggleFavorite(repo.id);
+      setTick((value) => value + 1);
     } catch (error) {
       notify(String(error), "error");
     }
-  };
+  }, [notify]);
 
-  const handleOpenMode = async (id: number, mode: "finder" | "editor" | "terminal") => {
+  const handleOpenMode = useCallback(async (id: number, mode: "finder" | "editor" | "terminal") => {
     try {
       await api.openRepo(id, mode);
     } catch (error) {
       notify(String(error), "error");
     }
-  };
+  }, [notify]);
 
-  const handleRefreshRow = async (id: number) => {
+  const handleRefreshRow = useCallback(async (id: number) => {
     try {
-      const updated = await api.refreshRepo(id);
-      setRepos((list) => list.map((item) => (item.id === updated.id ? updated : item)));
+      await api.refreshRepo(id);
+      setTick((value) => value + 1);
+      await loadBase();
     } catch (error) {
       notify(String(error), "error");
     }
-  };
+  }, [loadBase, notify]);
 
-  const handleRemove = async (repo: Repo, scope: "index" | "git" | "directory") => {
-    if (scanning) {
+  const handleRemove = useCallback(async (repo: Repo, scope: "index" | "git" | "directory") => {
+    if (scanInFlight.current) {
       notify("正在扫描，先停止扫描再移除仓库", "error");
       return;
     }
@@ -439,7 +492,7 @@ export default function App() {
       });
       if (!confirmed) return;
       await api.removeRepo(repo.id, scope);
-      setRepos((list) => list.filter((item) => item.id !== repo.id));
+      setTick((value) => value + 1);
       if (selectedId === repo.id) setSelectedId(null);
       await loadBase();
       if (settingsOpen) void loadIgnored();
@@ -453,7 +506,12 @@ export default function App() {
     } catch (error) {
       notify(String(error), "error");
     }
-  };
+  }, [loadBase, loadIgnored, notify, selectedId, settingsOpen]);
+
+  const changeSort = useCallback((value: string) => {
+    setOffset(0);
+    setSort(value);
+  }, []);
 
   const activeRoot = useMemo(
     () => roots.find((root) => root.id === activeRootId) ?? null,
@@ -461,8 +519,8 @@ export default function App() {
   );
 
   const title = activeRoot ? shortenPath(activeRoot.path, home) : "全部仓库";
-  const subtitle = `${repos.length} 个${filter === "missing" ? "缺失" : ""}仓库${
-    stats?.withRemote ? ` · ${stats.withRemote} 个有远端` : ""
+  const subtitle = `${page.total} 个${filter === "missing" ? "缺失" : ""}仓库${
+    page.withRemote ? ` · ${page.withRemote} 个有远端` : ""
   }`;
 
   return (
@@ -480,12 +538,17 @@ export default function App() {
         home={home}
         activeRootId={activeRootId}
         scanning={scanning}
+        canceling={canceling}
         progress={progress}
-        onSelectRoot={setActiveRootId}
+        onSelectRoot={(id) => {
+          setOffset(0);
+          setActiveRootId(id);
+        }}
         onAddRoot={handleAddRoot}
         onToggleRoot={handleToggleRoot}
         onRemoveRoot={handleRemoveRoot}
         onScanAll={() => void runScan()}
+        onCancelScan={cancelScan}
         onOpenDoctor={() => {
           setDoctorOpen(true);
           if (!doctor) void loadDoctor(true);
@@ -502,14 +565,32 @@ export default function App() {
           view={view}
           scanning={scanning}
           onSearch={setSearch}
-          onFilter={setFilter}
-          onSort={setSort}
+          onFilter={(value) => {
+            setOffset(0);
+            setFilter(value);
+          }}
+          onSort={changeSort}
           onView={changeView}
           onScan={() => void runScan(activeRootId ? [activeRootId] : undefined)}
           onBackup={() => setBackupOpen(true)}
         />
 
-        {roots.length === 0 ? (
+        {pageFailed || (baseFailed && !rootsLoaded) ? (
+          <div className="empty" role="alert">
+            <h3>无法读取本地索引</h3>
+            <button
+              className="primary"
+              onClick={() => {
+                if (baseFailed) void loadBase();
+                if (pageFailed) setTick((value) => value + 1);
+              }}
+            >
+              重新读取
+            </button>
+          </div>
+        ) : !rootsLoaded || (pageLoading && repos.length === 0) ? (
+          <div className="empty" role="status">正在读取索引…</div>
+        ) : roots.length === 0 && !stats?.total ? (
           <div className="empty">
             <div className="empty-mark">
               <Icon name="scan" size={26} />
@@ -529,7 +610,7 @@ export default function App() {
             <h3>
               {filter === "all" && !debouncedSearch
                 ? scanning
-                  ? "正在扫描，仓库会陆续出现"
+                  ? "正在扫描，完成后会更新仓库列表"
                   : "这些目录里还没有发现仓库"
                 : "没有符合条件的仓库"}
             </h3>
@@ -539,7 +620,7 @@ export default function App() {
                 : "换个关键词，或切换到其他筛选条件。"}
             </p>
             {filter === "all" && !debouncedSearch && !scanning && (
-              <button className="primary" onClick={() => void runScan()}>
+              <button className="primary" onClick={() => void runScan(activeRootId ? [activeRootId] : undefined)}>
                 <Icon name="scan" size={16} />
                 重新扫描
               </button>
@@ -547,6 +628,7 @@ export default function App() {
           </div>
         ) : view === "cards" ? (
           <RepoCards
+            key={page.offset}
             repos={repos}
             selectedId={selectedId}
             home={home}
@@ -558,11 +640,12 @@ export default function App() {
           />
         ) : (
           <RepoTable
+            key={page.offset}
             repos={repos}
             selectedId={selectedId}
             home={home}
             sort={sort}
-            onSort={setSort}
+            onSort={changeSort}
             onSelect={setSelectedId}
             onFavorite={handleFavorite}
             onOpenMode={handleOpenMode}
@@ -575,16 +658,25 @@ export default function App() {
           <span>
             <span className="status-dot" /> 本地索引 · SQLite
           </span>
+          <RepoPagination
+            total={pageFailed ? 0 : page.total}
+            offset={page.offset}
+            pageSize={PAGE_SIZE}
+            loading={pageLoading}
+            onChange={setOffset}
+          />
           <span>{stats?.total ?? 0} 个仓库已归档</span>
         </footer>
       </main>
 
       <RepoDetailPanel
+        key={selectedId}
         id={selectedId}
         home={home}
         onClose={() => setSelectedId(null)}
-        onChanged={(repo) => {
-          setRepos((list) => list.map((item) => (item.id === repo.id ? repo : item)));
+        onChanged={() => {
+          setTick((value) => value + 1);
+          void loadBase();
         }}
         onRemove={handleRemove}
         notify={notify}

@@ -3,7 +3,7 @@
 - 状态：参考
 - 基线：v0.1.0（单提交，本地仓库索引 + 备份 + 轻量 Git 服务）
 - 取代：此前的外部计划稿，以及 [README](../README.md) 中的「后续规划（GitHub 层）」列表
-- 最后更新：2026-12-03
+- 最后更新：2026-12-26
 
 > **说明：本文件仅供参考，不作为铁律。** 里程碑顺序、范围、技术选型和版本映射都可以根据实际开发进展、外部 API 验证结果和使用反馈调整；它用于减少决策成本和记录当前判断，不构成对功能、排期或发布时间的承诺。偏离本文件时，只需在事后或决策点同步更新对应内容，不需要为了保持一致而牺牲更合理的实现。
 
@@ -52,24 +52,26 @@ RepoLoom 管理三类对象：
 - [x] 仓库索引：路径、分支、HEAD、远端（host / owner / name）、ahead / behind、脏文件、体积构成、缺失状态。
 - [x] 仓库详情：远端、分支、最近提交、备注、图标。
 - [x] 收藏、搜索、排序、列表/卡片视图、忽略名单。
-- [x] 环境自检：git、gh、git-lfs、打开命令、存储、SQLite、监控目录。
+- [x] 环境自检覆盖 Git、中文路径的非裸仓库推送、gh、git-lfs、打开命令、存储、SQLite 和监控目录。
 - [x] 首次引导与主题（含 macOS Dock 图标跟随系统）。
-- [x] 备份：bare 目标、非 bare 转换、全分支/当前分支/tags、源关系核对。
-- [x] 本地 `git daemon`：默认 `127.0.0.1` 只读，push 显式开启。
+- [x] 备份支持裸仓库与带工作区的非裸远端、接收设置检查、显式转换、分支与标签推送、中途停止、重新选择未处理项和克隆恢复。
+- [x] 本地 `git daemon` 仅共享启动时发现的裸仓库，默认 `127.0.0.1` 只读，push 需显式开启。
 - [x] CI（macOS + Windows）、Release 工作流、DMG/NSIS 打包、版本一致性校验。
 - [x] CSP、路径删除守卫、双许可、第三方声明。
 
 ### 2.2 已知差距与债务
 
+以下进度包含 v0.1.0 之后的开发变更。
+
 | 项 | 现状 | 处理里程碑 |
 | --- | --- | --- |
 | 远程层 | 无 HTTP、无认证、无 Provider、无账号/关注/事件表 | M1 |
-| 分支/标签计数 | 列表页为占位值（`1` / `0`），打开详情才修正 | M0 |
-| 数据库迁移 | 临时 `ALTER TABLE` 检查，无版本号 | M0 |
-| 测试覆盖 | 扫描/Git 解析为主；DB、备份、daemon 无测试 | M0 |
-| 备份语义 | `push --all` + tags，不是 ref 级 `--mirror`；无 LFS | M0 文档澄清，M3 扩展 |
+| 分支/标签计数 | 扫描和单仓库刷新均统计实际的本地分支和标签 | M0 已实现 |
+| 数据库迁移 | 已引入 `PRAGMA user_version`，当前版本为 1 | M0 已实现 |
+| 测试覆盖 | 已覆盖扫描取消、索引迁移、分页、图标缓存、两种备份模式、推送失败和本地 Git 服务生命周期 | M0 |
+| 备份语义 | 原子推送全部或当前本地分支及可选标签。完整引用镜像和 LFS 对象备份留待后续扩展 | M3 |
 | 后台同步 | 只有前台扫描，无调度器 | M1/M2 |
-| 并发模型 | 单 `Mutex<Connection>` + 全局扫描标志 | M1 |
+| 并发模型 | SQLite 单连接，扫描、备份、刷新与移除互斥，Git 探测期间可查询和编辑备注 | M1 |
 | 安全文档 | 无 `SECURITY.md` | M0 |
 | 发布可信度 | 未签名、未公证；DMG 脚本无 codesign | M0 临时签名，M5 正式签名 |
 | 托盘/自动更新/系统通知 | 未实现 | M5 |
@@ -78,7 +80,7 @@ RepoLoom 管理三类对象：
 
 当前实际依赖（不是计划里的目标栈）：
 
-- Rust：`tauri`、`serde`、`serde_json`、`rusqlite`（bundled）、`rayon`、`tauri-plugin-dialog`；macOS 额外使用 `objc2`。
+- Rust：`tauri`、`serde`、`serde_json`、`rusqlite`（bundled）、`percent-encoding`、`rayon`、`tauri-plugin-dialog`；macOS 额外使用 `objc2`。
 - 前端：React 19、Vite、`@tauri-apps/api`、`@tauri-apps/plugin-dialog`。
 - 未引入：Tokio（独立依赖）、Reqwest、SQLx、Keyring、Notify、Tracing、TanStack Router/Query、Tailwind/shadcn、ECharts。
 - 目录：根目录平铺，不是 `apps/desktop` monorepo。
@@ -117,7 +119,7 @@ M5 发布硬化（签名、更新、托盘、恢复）
 | 里程碑 | 主题 | 依赖 | 状态 | 目标版本 |
 | --- | --- | --- | --- | --- |
 | Baseline | 本地仓库索引、备份、Git 服务 | — | 已交付 | v0.1.0 |
-| M0 | 基线收敛与可信发布 | Baseline | 未开始 | v0.1.x |
+| M0 | 基线收敛与可信发布 | Baseline | 进行中 | v0.1.x |
 | M1 | 远程基础与 GitHub 接入 | M0 + Spike 门禁 | 未开始 | v0.2.0 |
 | M2 | Private Watch 与 Activity Feed | M1 | 未开始 | v0.3.0 |
 | M3 | 私有镜像与用量 | M1 / M2 | 未开始 | v0.4.0 |
@@ -140,14 +142,15 @@ M5 发布硬化（签名、更新、托盘、恢复）
 
 **交付物**
 
-- [ ] 本文件 `docs/roadmap.md` 生效，README 的后续规划改为指向本文件。
+- [x] README 的后续规划已指向本文件。
 - [ ] 增加 `docs/architecture.md` 与 `docs/data-model.md`，与代码保持一致。
-- [ ] 数据库引入 `PRAGMA user_version` + 顺序迁移；从 v0.1.0 数据库升级有测试夹具。
-- [ ] 修正列表页分支/标签计数：要么扫描时统计，要么明确标注“详情时统计”，并同步修改 README。
-- [ ] 补测试：`db` 增删改查与迁移、`backup` 转换/推送失败、`server` 启动/端口冲突/停止、扫描取消。
+- [x] 数据库按 `PRAGMA user_version` 顺序迁移，使用 v0.1.0 表结构验证升级与失败回滚。
+- [x] 扫描时统计真实分支和标签数，README 已同步。
+- [x] 覆盖索引增删改查、迁移、扫描取消、离线目录和重叠目录。
+- [x] 覆盖备份转换、工作区保护、推送失败和恢复，以及 Git 服务启动、端口冲突与停止。
 - [ ] 新增 `SECURITY.md`：删除 scope、`git daemon` 无认证、未来 Token 存储、漏洞报告渠道。
 - [ ] `package-dmg.sh` 增加 ad-hoc codesign，并在 README 说明校验方式。
-- [ ] CI 增加迁移夹具测试；Windows 侧在可行时补 `cargo test`。
+- [x] CI 在 macOS 和 Windows 上运行索引、迁移、备份及前端逻辑测试。
 
 **验收标准**
 
@@ -403,7 +406,7 @@ src-tauri/src/
 - 纯函数：URL 归一化、事件归一化、能力选择。
 - 集成：迁移夹具、同步去重、限流退避、备份失败、daemon 生命周期。
 - HTTP 使用 mock server，CI 不访问真实 GitHub。
-- 前端在逻辑增加后引入 Vitest；当前保持 `tsc` + `vite build`。
+- 前端用 `pnpm test` 运行 Node 内置测试，`pnpm build` 检查类型并构建。
 
 ### 8.3 文档
 

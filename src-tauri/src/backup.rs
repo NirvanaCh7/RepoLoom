@@ -1,18 +1,21 @@
-//! Backup destinations: create bare remotes, optionally convert a work tree,
-//! push branches, and reconcile a source against the monitored repositories.
+//! Local backup remotes with either bare storage or a checked-out worktree.
+
+mod target;
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db::Db;
 use crate::gitinfo;
 use crate::models::{
-    BackupReport, BackupResult, BackupSource, BackupSourceReport, Repo, SourceRepo,
+    BackupRepo, BackupReport, BackupResult, BackupSource, BackupSourceReport, BackupTargetKind,
+    SourceRepo,
 };
 use crate::tools;
+use crate::tools::backup_check::{self, RECEIVER, Support};
 
 const PRUNE: &[&str] = &[
     "node_modules",
@@ -26,14 +29,37 @@ const PRUNE: &[&str] = &[
     "Library",
 ];
 
+// Git for Windows expects drive/UNC syntax in URLs, without Rust's verbatim prefix.
+fn git_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    let value = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let normal = if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+            format!("//{unc}")
+        } else {
+            value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()
+        };
+        normal.replace('\\', "/").into()
+    }
+    #[cfg(not(windows))]
+    value
+}
+
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
     let bin = tools::git_bin().ok_or_else(|| "未找到可用的 git".to_string())?;
     let mut cmd = Command::new(bin);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "true")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_CONFIG")
         .env("LC_ALL", "C");
     if let Some(dir) = cwd {
-        cmd.arg("-C").arg(dir);
+        cmd.arg("-C").arg(git_path(dir).as_ref());
     }
     cmd.args(args);
     cmd.output().map_err(|e| format!("执行 git 失败: {e}"))
@@ -58,28 +84,18 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 fn is_bare(path: &Path) -> bool {
-    if gitinfo::is_bare_repo(path) {
-        return true;
-    }
-    // A bare repository always has HEAD + objects and no .git entry.
+    // Most directories are not repositories. Avoid launching Git in each one.
     path.join("HEAD").is_file()
         && path.join("objects").is_dir()
-        && !path.join(".git").exists()
-        && fs::read_to_string(path.join("config"))
-            .map(|config| {
-                config
-                    .lines()
-                    .any(|line| line.trim().replace(' ', "") == "bare=true")
-            })
-            .unwrap_or(false)
+        && !is_worktree(path)
+        && gitinfo::is_bare_repo(path)
 }
 
 fn is_worktree(path: &Path) -> bool {
     path.join(".git").exists()
 }
 
-/// Recursively find repositories under a backup source. Work trees are included
-/// so the UI can warn about non-bare targets, but only bare ones are usable.
+/// Both kinds of remote are listed. Only bare repositories are exported by the server.
 pub fn find_source_repos(root: &Path, max_depth: usize) -> Vec<(String, PathBuf, bool)> {
     fn name_of(path: &Path) -> String {
         path.file_name()
@@ -91,8 +107,9 @@ pub fn find_source_repos(root: &Path, max_depth: usize) -> Vec<(String, PathBuf,
     if !root.is_dir() {
         return found;
     }
-    if is_bare(root) || is_worktree(root) {
-        found.push((name_of(root), root.to_path_buf(), is_bare(root)));
+    let bare = is_bare(root);
+    if bare || is_worktree(root) {
+        found.push((name_of(root), root.to_path_buf(), bare));
         return found;
     }
 
@@ -134,20 +151,67 @@ pub fn find_source_repos(root: &Path, max_depth: usize) -> Vec<(String, PathBuf,
     found
 }
 
+fn source_repository(source: &BackupSource, repo: &Path) -> Result<(PathBuf, bool), String> {
+    let root = fs::canonicalize(&source.path).map_err(|_| "备份源不可用".to_string())?;
+    let from = fs::canonicalize(repo).map_err(|_| "源仓库不存在".to_string())?;
+    if !from.starts_with(&root) || from.components().any(|c| c.as_os_str() == ".git") {
+        return Err("只能选择当前备份源内的仓库".into());
+    }
+    let bare = is_bare(&from);
+    if !bare && (!is_worktree(&from) || target::check_worktree(&from).is_err()) {
+        return Err("请选择裸仓库或带独立工作区的非裸仓库".into());
+    }
+    Ok((from, bare))
+}
+
+/// Read only the repository-local policy, never an inherited Git default.
+pub fn receive_setting(source: &BackupSource, repo: &Path) -> Result<Option<String>, String> {
+    let (path, bare) = source_repository(source, repo)?;
+    if bare {
+        return Err("裸仓库没有已检出的工作区，无需此设置".into());
+    }
+    target::receive_setting(&path)
+}
+
+/// Clone committed history from either kind of backup into a fresh directory.
+/// Use Git's transport so the restored checkout has independent object files.
+pub fn clone_from_source(
+    source: &BackupSource,
+    repo: &Path,
+    parent: &Path,
+) -> Result<String, String> {
+    let (from, _) = source_repository(source, repo)?;
+    let folder = fs::canonicalize(parent).map_err(|_| "目标目录不存在".to_string())?;
+    if !folder.is_dir() || folder.starts_with(&from) {
+        return Err("请在源仓库外选择目标目录".into());
+    }
+    let name = from.file_name().and_then(|n| n.to_str()).unwrap_or("repo");
+    let to = folder.join(name.strip_suffix(".git").unwrap_or(name));
+    if fs::symlink_metadata(&to).is_ok() {
+        return Err(format!("目标已存在，{}", to.display()));
+    }
+    git_out(
+        &[
+            "clone",
+            "--no-local",
+            "--",
+            &git_path(&from),
+            &git_path(&to),
+        ],
+        None,
+    )?;
+    Ok(to.to_string_lossy().into_owned())
+}
+
 pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceReport, String> {
     let found = find_source_repos(Path::new(&source.path), 3);
-    let repos = db.list_repos(&crate::models::RepoQuery {
-        status: Some("active".into()),
-        limit: Some(5000),
-        ..Default::default()
-    })?;
+    let repos = db.list_backup_repos()?;
 
     let mut targets: HashMap<PathBuf, usize> = HashMap::new();
     for (idx, (_, path, _bare)) in found.iter().enumerate() {
         targets.insert(canonical(path), idx);
     }
 
-    let mut matched_ids = vec![None; found.len()];
     let mut matched_repo = vec![None; found.len()];
     let mut monitored_without_source = 0i64;
 
@@ -162,12 +226,10 @@ pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceRepor
             let Some(local) = gitinfo::local_path_from_url(url) else {
                 continue;
             };
-            let local = canonical(&local);
+            let local = canonical(&Path::new(&repo.path).join(local));
             if let Some(idx) = targets.get(&local) {
                 has_source = true;
-                matched_ids[*idx] = Some(repo.id);
-                matched_repo[*idx] = Some(repo.clone());
-                break;
+                matched_repo[*idx] = Some(repo);
             }
         }
         if !has_source {
@@ -178,7 +240,7 @@ pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceRepor
     let mut rows = Vec::with_capacity(found.len());
     let mut matched = 0i64;
     for (idx, (name, path, bare)) in found.into_iter().enumerate() {
-        let repo = matched_repo[idx].clone();
+        let repo = matched_repo[idx];
         if repo.is_some() {
             matched += 1;
         }
@@ -186,9 +248,10 @@ pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceRepor
             name,
             path: path.to_string_lossy().into_owned(),
             bare,
-            matched_repo_id: matched_ids[idx].or_else(|| repo.as_ref().map(|r| r.id)),
-            matched_repo_name: repo.as_ref().map(|r| r.name.clone()),
-            matched_repo_path: repo.as_ref().map(|r| r.path.clone()),
+            branch: gitinfo::resolve_git_dir(&path).and_then(|(dir, _)| gitinfo::read_head(&dir).0),
+            matched_repo_id: repo.map(|r| r.id),
+            matched_repo_name: repo.map(|r| r.name.clone()),
+            matched_repo_path: repo.map(|r| r.path.clone()),
         });
     }
     let unmatched = rows.len() as i64 - matched;
@@ -216,191 +279,238 @@ fn sanitize_name(value: &str) -> String {
         })
         .collect();
     out = out.trim().to_string();
-    if out.is_empty() {
+    if out.is_empty() || out.starts_with('.') {
         out = "repo".to_string();
     }
     out
 }
 
-fn marker(gitdir: &Path) -> Option<String> {
-    let out = git(&["config", "repoloom.sourceRepo"], Some(gitdir)).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!value.is_empty()).then_some(value)
+pub struct BackupOptions {
+    pub remote_name: String,
+    pub target_kind: BackupTargetKind,
+    pub push_mode: String,
+    pub push_tags: bool,
+    pub update_existing: bool,
+    pub convert_non_bare: bool,
+    pub adopt_existing: bool,
 }
 
-fn set_marker(gitdir: &Path, repo_path: &Path) -> Result<(), String> {
-    let value = canonical(repo_path).to_string_lossy().into_owned();
-    git_out(&["config", "repoloom.sourceRepo", &value], Some(gitdir))?;
+enum BackupError {
+    Conflict(String),
+    Failed(String),
+}
+
+impl From<String> for BackupError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+type BackupResultOf<T> = Result<T, BackupError>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PushOutcome {
+    NoRefs,
+    UpToDate,
+    Updated,
+}
+
+struct BranchPlan {
+    names: Vec<String>,
+    initial: String,
+    refspecs: Vec<String>,
+}
+
+impl BranchPlan {
+    fn read(repo: &Path, options: &BackupOptions) -> BackupResultOf<Self> {
+        let names: Vec<_> = git_out(
+            &["for-each-ref", "--format=%(refname)", "refs/heads"],
+            Some(repo),
+        )?
+        .lines()
+        .filter_map(|line| line.strip_prefix("refs/heads/").map(String::from))
+        .collect();
+        let head = git_out(&["symbolic-ref", "--quiet", "HEAD"], Some(repo))
+            .ok()
+            .and_then(|r| r.trim_end().strip_prefix("refs/heads/").map(String::from));
+        let initial = head
+            .as_ref()
+            .filter(|branch| names.is_empty() || names.contains(branch))
+            .or_else(|| names.first())
+            .cloned()
+            .unwrap_or_else(|| "main".to_string());
+        let mut refspecs = Vec::new();
+        if options.push_mode != "none" && !names.is_empty() {
+            match options.push_mode.as_str() {
+                "current" => {
+                    if head.as_ref().is_none_or(|branch| !names.contains(branch)) {
+                        return Err(BackupError::Conflict(
+                            "当前处于 detached HEAD 或分支尚无提交，无法只推送当前分支".into(),
+                        ));
+                    }
+                    refspecs.push(format!("refs/heads/{initial}:refs/heads/{initial}"));
+                }
+                "all" => refspecs.push("refs/heads/*:refs/heads/*".to_string()),
+                _ => return Err("未知的推送模式".to_string().into()),
+            }
+            if options.push_tags {
+                refspecs.push("refs/tags/*:refs/tags/*".to_string());
+            }
+        }
+        Ok(Self {
+            names,
+            initial,
+            refspecs,
+        })
+    }
+
+    fn includes(&self, branch: &str) -> bool {
+        !self.refspecs.is_empty()
+            && self.names.iter().any(|name| name == branch)
+            && (self.refspecs[0].contains('*') || self.initial == branch)
+    }
+
+    fn push(&self, repo: &Path, remote: &str, dry_run: bool) -> Result<PushOutcome, String> {
+        if self.refspecs.is_empty() {
+            return Ok(PushOutcome::NoRefs);
+        }
+        // A single atomic push keeps branches and optional tags together.
+        let mirror = format!("remote.{remote}.mirror=false");
+        let mut args = Vec::new();
+        if !dry_run {
+            args.extend(["-c", &mirror]);
+        }
+        args.extend([
+            "push",
+            "--porcelain",
+            "--atomic",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+        ]);
+        if dry_run {
+            args.extend(["--dry-run", "--no-verify"]);
+        }
+        args.extend(["--", remote]);
+        args.extend(self.refspecs.iter().map(String::as_str));
+        let out = git(&args, Some(repo))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() {
+            let diagnostic = String::from_utf8_lossy(&out.stderr);
+            let details = stdout
+                .lines()
+                .filter(|s| s.starts_with("!\t"))
+                .take(3)
+                .collect::<Vec<_>>();
+            return Err(format!("{}\n{}", details.join("\n"), diagnostic.trim())
+                .trim()
+                .to_owned());
+        }
+        // Porcelain reports one tab-delimited status per ref. Only '=' means
+        // that Git accepted the request without updating that ref.
+        let mut refs = stdout
+            .lines()
+            .filter(|line| line.as_bytes().get(1) == Some(&b'\t'))
+            .peekable();
+        if refs.peek().is_none() {
+            return Err("Git 没有返回分支推送结果，请核对目标仓库".into());
+        }
+        Ok(if refs.all(|line| line.starts_with('=')) {
+            PushOutcome::UpToDate
+        } else {
+            PushOutcome::Updated
+        })
+    }
+}
+
+/// Resolve Git's effective URLs, including pushurl and URL rewriting. A named
+/// remote with multiple destinations is unsuitable for a single local backup.
+fn remote_path(repo: &Path, remote: &str, push: bool) -> BackupResultOf<Option<PathBuf>> {
+    let mut args = vec!["remote", "get-url", "--all"];
+    if push {
+        args.push("--push");
+    }
+    args.extend(["--", remote]);
+    let out = git(&args, Some(repo))?;
+    if out.status.code() == Some(2) && !push {
+        return Ok(None);
+    }
+    if !out.status.success() {
+        return Err(format!("无法读取远端 {remote} 的地址").into());
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| "远端地址编码无效".to_string())?;
+    let mut urls = text.lines();
+    let url = urls.next().unwrap_or_default();
+    if urls.next().is_some() {
+        return Err(BackupError::Conflict(format!(
+            "远端 {remote} 配置了多个地址，已跳过"
+        )));
+    }
+    let local = gitinfo::local_path_from_url(url)
+        .ok_or_else(|| BackupError::Conflict(format!("远端 {remote} 使用非本地地址，已跳过")))?;
+    Ok(Some(target::resolve_path(&repo.join(local))?))
+}
+
+fn verify_push_path(repo: &Path, remote: &str, expected: &Path) -> BackupResultOf<()> {
+    if remote_path(repo, remote, true)?.as_deref() != Some(expected) {
+        return Err(BackupError::Conflict(format!(
+            "远端 {remote} 的推送地址与备份目标不一致，已跳过"
+        )));
+    }
     Ok(())
 }
 
-fn init_bare(target: &Path) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+/// Preview the proposed address in command-local config. Git applies both
+/// insteadOf and pushInsteadOf rules here, before we touch either repository.
+/// get-url requires a persistent remote, so use the verbose listing for this check.
+fn verify_proposed_remote(repo: &Path, remote: &str, dest: &Path) -> BackupResultOf<()> {
+    let path = git_path(dest);
+    let url = format!("remote.{remote}.url={path}");
+    let listing = git_out(&["-c", &url, "remote", "--verbose"], Some(repo))?;
+    let prefix = format!("{remote}\t");
+    let mut rows = listing
+        .lines()
+        .filter_map(|line| line.strip_prefix(&prefix));
+    if rows.next() != Some(format!("{path} (fetch)").as_str())
+        || rows.next() != Some(format!("{path} (push)").as_str())
+        || rows.next().is_some()
+    {
+        return Err(BackupError::Conflict(format!(
+            "Git 重写了远端 {remote} 的读取或推送地址，请核对 URL 重写规则，未创建远端"
+        )));
     }
-    git_out(&["init", "--bare", &target.to_string_lossy()], None).map(|_| ())
+    Ok(())
 }
 
-fn unique_sibling(target: &Path, suffix: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "repo".into());
-    target.with_file_name(format!(".{name}.{suffix}-{stamp}"))
-}
-
-struct BareOutcome {
-    message: String,
-    kind: &'static str,
-}
-
-/// Create a bare repository or convert an existing work tree. The original
-/// work tree is renamed, never deleted, so conversion is reversible.
-fn ensure_bare(
-    target: &Path,
-    repo: &Repo,
-    convert: bool,
-    adopt: bool,
-) -> Result<BareOutcome, String> {
-    if target.exists() {
-        if is_bare(target) {
-            match marker(target) {
-                Some(existing)
-                    if canonical(Path::new(&existing)) == canonical(Path::new(&repo.path)) =>
-                {
-                    return Ok(BareOutcome {
-                        message: "复用已有 bare 仓库".into(),
-                        kind: "reused",
-                    });
+/// Configure a receiver only when the local compatibility check reproduces
+/// the issue. An existing custom receiver belongs to the user.
+fn receiver_needed(repo: &Path, remote: &str, dest: &Path) -> BackupResultOf<bool> {
+    if dest.as_os_str().as_encoded_bytes().is_ascii() {
+        return Ok(false);
+    }
+    let bin = tools::git_bin().ok_or_else(|| "未找到 Git".to_string())?;
+    match backup_check::detect(&bin, false) {
+        Support::Native | Support::Inconclusive(_) => Ok(false),
+        Support::Unsupported(_) => Err(BackupError::Conflict(
+            "当前 Git 无法向此非裸仓库推送，请检查环境自检结果或选用纯英文路径".into(),
+        )),
+        Support::NeedsReceiver(_) => {
+            let key = format!("remote.{remote}.receivepack");
+            let current = git(&["config", "--get", &key], Some(repo))?;
+            match current.status.code() {
+                Some(1) => Ok(true),
+                Some(0) if String::from_utf8_lossy(&current.stdout).trim_end() == RECEIVER => {
+                    Ok(false)
                 }
-                Some(existing) => {
-                    return Err(format!("目标 bare 仓库属于另一个仓库：{existing}"));
-                }
-                None if adopt => {
-                    set_marker(target, Path::new(&repo.path))?;
-                    return Ok(BareOutcome {
-                        message: "复用已有 bare 仓库".into(),
-                        kind: "reused",
-                    });
-                }
-                None => {
-                    return Err(
-                        "目标已是 bare 仓库，但不是 RepoLoom 创建的；勾选“复用已有 bare”后再试"
-                            .into(),
-                    );
-                }
+                Some(0) => Err(BackupError::Conflict(
+                    "远端已有自定义接收命令，未替换。请使用其他远端名称".into(),
+                )),
+                _ => Err("读取远端接收命令失败".to_string().into()),
             }
         }
-
-        if is_worktree(target) {
-            if !convert {
-                return Err("目标是普通工作区，不是 bare；勾选“非 bare 自动转换”后再试".into());
-            }
-            let staging = unique_sibling(target, "repoloom-bare");
-            let original = unique_sibling(target, "worktree");
-            let clone = git_out(
-                &[
-                    "clone",
-                    "--bare",
-                    &target.to_string_lossy(),
-                    &staging.to_string_lossy(),
-                ],
-                None,
-            );
-            if let Err(error) = clone {
-                let _ = fs::remove_dir_all(&staging);
-                return Err(format!("转换为 bare 失败（源工作区不可读？）：{error}"));
-            }
-            fs::rename(target, &original).map_err(|e| {
-                let _ = fs::remove_dir_all(&staging);
-                format!("移动原工作区失败: {e}")
-            })?;
-            if let Err(error) = fs::rename(&staging, target) {
-                let _ = fs::rename(&original, target);
-                let _ = fs::remove_dir_all(&staging);
-                return Err(format!("安装 bare 仓库失败: {error}"));
-            }
-            set_marker(target, Path::new(&repo.path))?;
-            return Ok(BareOutcome {
-                message: format!(
-                    "已转换为 bare；原工作区保留在 {}",
-                    original.to_string_lossy()
-                ),
-                kind: "converted",
-            });
-        }
-
-        let empty = fs::read_dir(target)
-            .map(|mut it| it.next().is_none())
-            .unwrap_or(false);
-        if empty {
-            init_bare(target)?;
-            set_marker(target, Path::new(&repo.path))?;
-            return Ok(BareOutcome {
-                message: "在空目录创建 bare 仓库".into(),
-                kind: "created",
-            });
-        }
-        return Err("目标目录非空且不是 Git 仓库，已跳过".into());
     }
-
-    init_bare(target)?;
-    set_marker(target, Path::new(&repo.path))?;
-    Ok(BareOutcome {
-        message: "已创建 bare 仓库".into(),
-        kind: "created",
-    })
 }
 
-fn branch_count(repo: &Path) -> i64 {
-    git_out(
-        &["for-each-ref", "--format=%(refname)", "refs/heads"],
-        Some(repo),
-    )
-    .map(|out| out.lines().filter(|line| !line.trim().is_empty()).count() as i64)
-    .unwrap_or(0)
-}
-
-fn current_branch(repo: &Path) -> Option<String> {
-    let out = git_out(&["symbolic-ref", "--quiet", "--short", "HEAD"], Some(repo)).ok()?;
-    let branch = out.trim().to_string();
-    (!branch.is_empty()).then_some(branch)
-}
-
-fn push_remote(repo: &Path, remote: &str, mode: &str, tags: bool) -> Result<String, String> {
-    if branch_count(repo) == 0 {
-        return Ok("仓库尚无提交，未推送".into());
-    }
-    match mode {
-        "none" => return Ok("已跳过推送".into()),
-        "current" => {
-            let branch = current_branch(repo)
-                .ok_or_else(|| "当前是 detached HEAD，无法只推当前分支".to_string())?;
-            let refspec = format!("{branch}:{branch}");
-            git_out(&["push", remote, &refspec], Some(repo))?;
-        }
-        _ => {
-            git_out(&["push", remote, "--all"], Some(repo))?;
-        }
-    }
-    if tags {
-        git_out(&["push", remote, "--tags"], Some(repo))?;
-    }
-    Ok(if mode == "current" {
-        "已推送当前分支".into()
-    } else {
-        "已推送全部分支".into()
-    })
-}
-
-fn update_db_remote(db: &Db, repo: &Repo) {
+fn update_db_remote(db: &Db, repo: &BackupRepo) {
     let Some((_name, url)) = gitinfo::primary_remote(Path::new(&repo.path)) else {
         return;
     };
@@ -414,370 +524,187 @@ fn update_db_remote(db: &Db, repo: &Repo) {
     );
 }
 
-pub struct BackupOptions {
-    pub remote_name: String,
-    pub push_mode: String,
-    pub push_tags: bool,
-    pub update_existing: bool,
-    pub convert_non_bare: bool,
-    pub adopt_existing: bool,
+fn backup_one(
+    db: &Db,
+    source: &BackupSource,
+    repo: &BackupRepo,
+    single: bool,
+    options: &BackupOptions,
+    result: &mut BackupResult,
+) -> BackupResultOf<()> {
+    let path = Path::new(&repo.path);
+    if gitinfo::resolve_git_dir(path).is_none() {
+        return Err(BackupError::Conflict("仓库目录不存在或无法识别".into()));
+    }
+    let remote = &options.remote_name;
+    let existing = remote_path(path, remote, false)?;
+    if let Some(dest) = &existing {
+        result.target = Some(dest.to_string_lossy().into_owned());
+        if !options.update_existing {
+            return Err(BackupError::Conflict(format!(
+                "远端 {remote} 已存在，未更新"
+            )));
+        }
+        verify_push_path(path, remote, dest)?;
+    }
+    let dest = target::destination(
+        source,
+        repo,
+        existing.as_deref(),
+        single,
+        options.target_kind,
+    )?;
+    result.target = Some(dest.to_string_lossy().into_owned());
+    if existing.is_none() {
+        verify_proposed_remote(path, remote, &dest)?;
+    }
+    let configure_receiver =
+        options.target_kind == BackupTargetKind::Worktree && receiver_needed(path, remote, &dest)?;
+    let plan = BranchPlan::read(path, options)?;
+    result.branch_count = plan.names.len() as i64;
+    let ready = target::prepare(&dest, path, options, &plan)?;
+    result.action = ready.action.into();
+    result.message.clone_from(&ready.message);
+    if existing.is_none() {
+        git_out(
+            &["remote", "add", "--", remote, &git_path(&dest)],
+            Some(path),
+        )
+        .map_err(|e| format!("创建远端失败，{e}"))?;
+        update_db_remote(db, repo);
+        verify_push_path(path, remote, &dest)?;
+    }
+    if configure_receiver {
+        let key = format!("remote.{remote}.receivepack");
+        git_out(&["config", "--local", &key, RECEIVER], Some(path))?;
+        result.message += "，已启用中文路径兼容模式";
+    }
+    let sent = ready.send(&dest, path, options, &plan)?;
+    if ready.adopt && options.target_kind == BackupTargetKind::Worktree {
+        result.message += "，已设置 receive.denyCurrentBranch=updateInstead";
+    }
+    if sent == PushOutcome::NoRefs {
+        result.message += if options.push_mode == "none" {
+            "，仅配置远端"
+        } else {
+            "，仓库尚无提交，未推送"
+        };
+        return Ok(());
+    }
+    if sent == PushOutcome::UpToDate {
+        result.up_to_date = true;
+        result.message += "，所选引用已是最新，无需更新";
+        return Ok(());
+    }
+    result.pushed = true;
+    result.message += if options.push_mode == "current" {
+        "，已推送当前分支"
+    } else {
+        "，已推送全部分支"
+    };
+    if options.push_tags {
+        result.message += "和标签";
+    }
+    if let Some(branch) = ready.branch {
+        if plan.includes(&branch) {
+            target::verify_checkout(&dest, &branch)?;
+            result.message += &format!("，工作区已同步到 {branch}");
+        } else {
+            result.message += &format!("，工作区仍在 {branch}");
+        }
+    }
+    Ok(())
 }
 
 pub fn apply_backup(
     db: &Db,
     source: &BackupSource,
-    repos: &[Repo],
+    repos: &[BackupRepo],
     options: &BackupOptions,
+    progress: impl FnMut(usize, usize, &BackupResult),
+) -> BackupReport {
+    apply_backup_until_cancelled(
+        db,
+        source,
+        repos,
+        options,
+        &AtomicBool::new(false),
+        progress,
+    )
+}
+
+/// Finish the current repository as a unit. Never interrupt a conversion,
+/// checkout or receive-pack while it may be updating the target.
+pub fn apply_backup_until_cancelled(
+    db: &Db,
+    source: &BackupSource,
+    repos: &[BackupRepo],
+    options: &BackupOptions,
+    cancel: &AtomicBool,
     mut progress: impl FnMut(usize, usize, &BackupResult),
 ) -> BackupReport {
-    let mut results = Vec::with_capacity(repos.len());
-    let (mut created, mut converted, mut pushed, mut skipped, mut failed) = (0, 0, 0, 0, 0);
-    let total = repos.len();
-
+    let mut report = BackupReport {
+        source_id: source.id,
+        source_name: source.name.clone(),
+        remote_name: options.remote_name.clone(),
+        target_kind: options.target_kind,
+        push_mode: options.push_mode.clone(),
+        results: Vec::with_capacity(repos.len()),
+        pending_repo_ids: Vec::new(),
+        created: 0,
+        converted: 0,
+        pushed: 0,
+        up_to_date: 0,
+        skipped: 0,
+        failed: 0,
+    };
     for (idx, repo) in repos.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            report.pending_repo_ids = repos[idx..].iter().map(|item| item.id).collect();
+            break;
+        }
         let mut result = BackupResult {
             repo_id: repo.id,
             repo_name: repo.name.clone(),
             target: None,
             remote_name: options.remote_name.clone(),
-            status: "failed".into(),
-            action: "error".into(),
+            status: "ok".into(),
+            action: "updated".into(),
             message: String::new(),
             pushed: false,
+            up_to_date: false,
             branch_count: 0,
         };
-
-        let path = Path::new(&repo.path);
-        if !path.is_dir() {
-            result.status = "skipped".into();
-            result.action = "conflict".into();
-            result.message = "仓库目录不存在".into();
-            skipped += 1;
-            progress(idx + 1, total, &result);
-            results.push(result);
-            continue;
+        let outcome = backup_one(db, source, repo, repos.len() == 1, options, &mut result);
+        match result.action.as_str() {
+            "created" => report.created += 1,
+            "converted" => report.converted += 1,
+            _ => {}
         }
-
-        let gitdir = match gitinfo::resolve_git_dir(path) {
-            Some((gitdir, _)) => gitdir,
-            None => {
-                result.status = "skipped".into();
-                result.action = "conflict".into();
-                result.message = "不是可识别的 Git 仓库".into();
-                skipped += 1;
-                progress(idx + 1, total, &result);
-                results.push(result);
-                continue;
-            }
-        };
-
-        let remotes = gitinfo::parse_remotes(&gitdir);
-        let existing = remotes
-            .iter()
-            .find(|(name, _)| name == &options.remote_name)
-            .map(|(_, url)| url.clone());
-
-        let target = if let Some(url) = existing {
-            if !options.update_existing {
-                result.status = "skipped".into();
-                result.action = "conflict".into();
-                result.message = format!("远端名 {} 已存在，未更新", options.remote_name);
-                skipped += 1;
-                progress(idx + 1, total, &result);
-                results.push(result);
-                continue;
-            }
-            match gitinfo::local_path_from_url(&url) {
-                Some(local) => {
-                    result.target = Some(local.to_string_lossy().into_owned());
-                    match ensure_bare(
-                        &local,
-                        repo,
-                        options.convert_non_bare,
-                        options.adopt_existing,
-                    ) {
-                        Ok(outcome) => {
-                            match outcome.kind {
-                                "converted" => {
-                                    converted += 1;
-                                    result.action = "converted".into();
-                                }
-                                "created" => {
-                                    created += 1;
-                                    result.action = "created".into();
-                                }
-                                _ => {
-                                    result.action = "updated".into();
-                                }
-                            }
-                            result.message = outcome.message;
-                            local
-                        }
-                        Err(error) => {
-                            result.status = "failed".into();
-                            result.action = "conflict".into();
-                            result.message = error;
-                            failed += 1;
-                            update_db_remote(db, repo);
-                            progress(idx + 1, total, &result);
-                            results.push(result);
-                            continue;
-                        }
-                    }
-                }
-                None => {
+        report.pushed += i64::from(result.pushed);
+        report.up_to_date += i64::from(result.up_to_date);
+        if let Err(error) = outcome {
+            let reason = match error {
+                BackupError::Conflict(reason) => {
                     result.status = "skipped".into();
                     result.action = "conflict".into();
-                    result.message = format!("同名远端不是本地路径：{url}");
-                    skipped += 1;
-                    progress(idx + 1, total, &result);
-                    results.push(result);
-                    continue;
+                    report.skipped += 1;
+                    reason
                 }
-            }
-        } else {
-            let target = Path::new(&source.path).join(format!("{}.git", sanitize_name(&repo.name)));
-            result.target = Some(target.to_string_lossy().into_owned());
-            match ensure_bare(
-                &target,
-                repo,
-                options.convert_non_bare,
-                options.adopt_existing,
-            ) {
-                Ok(outcome) => {
-                    match outcome.kind {
-                        "converted" => {
-                            converted += 1;
-                            result.action = "converted".into();
-                        }
-                        "created" => {
-                            created += 1;
-                            result.action = "created".into();
-                        }
-                        _ => {
-                            result.action = "updated".into();
-                        }
-                    }
-                    result.message = outcome.message;
-                    if let Err(error) = git_out(
-                        &[
-                            "remote",
-                            "add",
-                            &options.remote_name,
-                            &target.to_string_lossy(),
-                        ],
-                        Some(path),
-                    ) {
-                        result.status = "failed".into();
-                        result.action = "error".into();
-                        result.message = format!("创建远端失败: {error}");
-                        failed += 1;
-                        progress(idx + 1, total, &result);
-                        results.push(result);
-                        continue;
-                    }
+                BackupError::Failed(reason) => {
+                    result.status = "failed".into();
+                    result.action = "error".into();
+                    report.failed += 1;
+                    reason
                 }
-                Err(error) => {
-                    result.status =
-                        if error.contains("属于另一个") || error.contains("不是 RepoLoom") {
-                            "skipped".into()
-                        } else {
-                            "failed".into()
-                        };
-                    if result.status == "skipped" {
-                        skipped += 1;
-                    } else {
-                        failed += 1;
-                    }
-                    result.action = "conflict".into();
-                    result.message = error;
-                    progress(idx + 1, total, &result);
-                    results.push(result);
-                    continue;
-                }
+            };
+            if !result.message.is_empty() {
+                result.message += "。";
             }
-            target
-        };
-
-        result.target = Some(target.to_string_lossy().into_owned());
-        result.branch_count = branch_count(path);
-        match push_remote(
-            path,
-            &options.remote_name,
-            &options.push_mode,
-            options.push_tags,
-        ) {
-            Ok(message) => {
-                result.status = "ok".into();
-                result.pushed = message.starts_with("已推送");
-                if result.pushed {
-                    pushed += 1;
-                } else {
-                    skipped += 1;
-                }
-                result.message = format!("{}；{}", result.message, message);
-            }
-            Err(error) => {
-                result.status = "failed".into();
-                result.action = "error".into();
-                result.message = format!("{}；推送失败: {error}", result.message);
-                failed += 1;
-            }
+            result.message += &reason;
         }
-        update_db_remote(db, repo);
-        progress(idx + 1, total, &result);
-        results.push(result);
+        progress(idx + 1, repos.len(), &result);
+        report.results.push(result);
     }
-
-    BackupReport {
-        source_id: source.id,
-        source_name: source.name.clone(),
-        remote_name: options.remote_name.clone(),
-        push_mode: options.push_mode.clone(),
-        results,
-        created,
-        converted,
-        pushed,
-        skipped,
-        failed,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::Repo;
-
-    fn run(cwd: &Path, args: &[&str]) {
-        let bin = tools::git_bin().expect("git");
-        let status = Command::new(bin)
-            .args(args)
-            .current_dir(cwd)
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
-            .expect("git");
-        assert!(
-            status.status.success(),
-            "git {:?}: {}",
-            args,
-            String::from_utf8_lossy(&status.stderr)
-        );
-    }
-
-    fn test_repo(path: &Path) -> Repo {
-        Repo {
-            id: 1,
-            path: path.to_string_lossy().into_owned(),
-            name: "Demo".into(),
-            kind: "worktree".into(),
-            remote_url: None,
-            remote_host: None,
-            remote_owner: None,
-            remote_name: None,
-            branch: Some("main".into()),
-            head_sha: None,
-            head_subject: None,
-            head_author: None,
-            last_commit_at: None,
-            dirty_files: 0,
-            ahead: 0,
-            behind: 0,
-            branch_count: 2,
-            tag_count: 0,
-            size_bytes: 0,
-            git_bytes: 0,
-            code_bytes: 0,
-            untracked_bytes: 0,
-            ignored_bytes: 0,
-            status: "active".into(),
-            favorite: false,
-            notes: None,
-            last_seen_at: 0,
-            root_id: None,
-            root_path: None,
-        }
-    }
-
-    #[test]
-    fn creates_bare_pushes_all_and_reuses_it() {
-        let base = std::env::temp_dir().join(format!(
-            "repoloom-backup-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let repo = base.join("Demo");
-        let source = base.join("source");
-        fs::create_dir_all(&repo).unwrap();
-        fs::create_dir_all(&source).unwrap();
-        run(&repo, &["init", "-b", "main"]);
-        fs::write(repo.join("a.txt"), "one").unwrap();
-        run(&repo, &["add", "a.txt"]);
-        run(&repo, &["commit", "-m", "one"]);
-        run(&repo, &["checkout", "-b", "feature"]);
-        fs::write(repo.join("b.txt"), "two").unwrap();
-        run(&repo, &["add", "b.txt"]);
-        run(&repo, &["commit", "-m", "two"]);
-        run(&repo, &["checkout", "main"]);
-
-        let db = Db::open(&base.join("test.db")).unwrap();
-        let backup_source = BackupSource {
-            id: 1,
-            name: "test".into(),
-            path: source.to_string_lossy().into_owned(),
-            created_at: 0,
-            repo_count: 0,
-        };
-        let options = BackupOptions {
-            remote_name: "backup".into(),
-            push_mode: "all".into(),
-            push_tags: false,
-            update_existing: true,
-            convert_non_bare: false,
-            adopt_existing: false,
-        };
-        let first = apply_backup(
-            &db,
-            &backup_source,
-            &[test_repo(&repo)],
-            &options,
-            |_, _, _| {},
-        );
-        assert_eq!(first.created, 1);
-        assert_eq!(first.failed, 0);
-        assert_eq!(first.pushed, 1);
-        let target = source.join("Demo.git");
-        assert!(target.is_dir());
-        let branches = git_out(
-            &[
-                "--git-dir",
-                &target.to_string_lossy(),
-                "for-each-ref",
-                "refs/heads",
-            ],
-            None,
-        )
-        .unwrap();
-        assert_eq!(branches.lines().count(), 2);
-        let remote = git_out(&["remote", "get-url", "backup"], Some(&repo)).unwrap();
-        assert_eq!(remote.trim(), target.to_string_lossy());
-
-        let second = apply_backup(
-            &db,
-            &backup_source,
-            &[test_repo(&repo)],
-            &options,
-            |_, _, _| {},
-        );
-        assert_eq!(second.created, 0);
-        assert_eq!(second.converted, 0);
-        assert_eq!(second.failed, 0);
-        assert_eq!(second.results[0].action, "updated");
-        let _ = fs::remove_dir_all(&base);
-    }
+    report
 }

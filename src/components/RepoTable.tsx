@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Repo } from "../types";
 import { Icon } from "./Icon";
 import { RepoActionMenu, useRepoActionMenu } from "./RepoActionMenu";
@@ -30,7 +31,7 @@ function SortHead({
 }) {
   return (
     <button
-      className={current === value ? "col-head active" : "col-head"}
+      className={`col-head${current === value ? " active" : ""}${value === "size" ? " num" : ""}`}
       onClick={() => onSort(value)}
     >
       {label}
@@ -38,7 +39,7 @@ function SortHead({
   );
 }
 
-export function RepoTable({
+export const RepoTable = memo(function RepoTable({
   repos,
   selectedId,
   home,
@@ -175,4 +176,4 @@ export function RepoTable({
       />
     </div>
   );
-}
+});

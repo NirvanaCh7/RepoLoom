@@ -42,14 +42,15 @@ export function Toolbar({
   return (
     <header className="toolbar">
       <div className="toolbar-heading">
-        <h2>{title}</h2>
-        <span className="subtitle">{subtitle}</span>
+        <h2 title={title}>{title}</h2>
+        <span className="subtitle" title={subtitle}>{subtitle}</span>
       </div>
 
       <div className="search">
         <Icon name="search" size={15} />
         <input
           value={search}
+          aria-label="搜索仓库、路径、远端或提交"
           onChange={(event) => onSearch(event.target.value)}
           placeholder="搜索仓库、路径、远端或提交"
           spellCheck={false}
@@ -67,6 +68,7 @@ export function Toolbar({
             <button
               key={item.key}
               className={filter === item.key ? "chip active" : "chip"}
+              aria-pressed={filter === item.key}
               onClick={() => onFilter(item.key)}
             >
               {item.label}
@@ -75,7 +77,7 @@ export function Toolbar({
         </div>
 
         <div className="select-wrap">
-          <select value={sort} onChange={(event) => onSort(event.target.value)}>
+          <select aria-label="仓库排序" value={sort} onChange={(event) => onSort(event.target.value)}>
             <option value="recent">最近活跃</option>
             <option value="name">名称</option>
             <option value="size">体积</option>

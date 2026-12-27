@@ -1,17 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, onBackupProgress } from "../api";
+import { backupTargetLabels, checkoutSetting, prepareBackup } from "../backup";
 import type {
+  BackupRepo,
   BackupReport,
+  BackupTargetKind,
   BackupSource,
   BackupSourceReport,
   BackupProgress,
   GitServerStatus,
-  Repo,
 } from "../types";
 import { formatBytes, shortenPath } from "../utils";
 import { Icon } from "./Icon";
+import { RepoPagination } from "./RepoPagination";
+import { BackupResults, BackupRows, PAGE_SIZE, ReceiveSetting } from "./BackupResults";
 
 type Tab = "backup" | "sources" | "server";
 
@@ -35,26 +39,35 @@ export function BackupPanel({
   const [tab, setTab] = useState<Tab>("backup");
   const [sources, setSources] = useState<BackupSource[]>([]);
   const [sourceId, setSourceId] = useState<number | null>(null);
-  const [repos, setRepos] = useState<Repo[]>([]);
+  const [repos, setRepos] = useState<BackupRepo[]>([]);
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
 
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [targetKind, setTargetKind] = useState<BackupTargetKind>("bare");
+  const worktree = targetKind === "worktree";
   const [remoteName, setRemoteName] = useState("backup");
   const [pushEnabled, setPushEnabled] = useState(true);
   const [pushAll, setPushAll] = useState(true);
   const [pushTags, setPushTags] = useState(false);
   const [updateExisting, setUpdateExisting] = useState(true);
-  const [convertNonBare, setConvertNonBare] = useState(true);
+  const [convertNonBare, setConvertNonBare] = useState(false);
   const [adoptExisting, setAdoptExisting] = useState(false);
 
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const backupForm = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState<BackupProgress | null>(null);
   const [report, setReport] = useState<BackupReport | null>(null);
 
+  const outcome = useRef<HTMLDivElement>(null);
   const [newName, setNewName] = useState("");
   const [newPath, setNewPath] = useState("");
   const [sourceReport, setSourceReport] = useState<BackupSourceReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [reportRevision, setReportRevision] = useState(0);
+  const refreshReport = () => setReportRevision((revision) => revision + 1);
 
   const [serverName, setServerName] = useState(() => {
     try {
@@ -73,7 +86,7 @@ export function BackupPanel({
     let alive = true;
     Promise.all([
       api.listBackupSources(),
-      api.listRepos({ status: "active", sort: "name", limit: 5000 }),
+      api.listBackupRepos(),
     ])
       .then(([list, repoList]) => {
         if (!alive) return;
@@ -93,14 +106,34 @@ export function BackupPanel({
   }, [notify]);
 
   useEffect(() => {
+    setAdoptExisting(false);
+    setConvertNonBare(false);
+  }, [sourceId, targetKind, remoteName]);
+
+  useEffect(() => {
     if (tab !== "sources" || sourceId == null) return;
+    let current = true;
     setReportLoading(true);
+    setSourceReport(null);
     api
       .backupSourceReport(sourceId)
-      .then(setSourceReport)
-      .catch((error) => notify(String(error), "error"))
-      .finally(() => setReportLoading(false));
-  }, [tab, sourceId, notify]);
+      .then((result) => { if (current) setSourceReport(result); })
+      .catch((error) => { if (current) notify(String(error), "error"); })
+      .finally(() => { if (current) setReportLoading(false); });
+    return () => { current = false; };
+  }, [tab, sourceId, reportRevision, notify]);
+
+  useEffect(() => {
+    if (running || report) outcome.current?.scrollIntoView({ block: "nearest" });
+  }, [running, report]);
+
+  const filtered = useMemo(() => {
+    const text = query.trim().toLowerCase();
+    if (!text) return repos;
+    return repos.filter((repo) =>
+      repo.name.toLowerCase().includes(text) || repo.path.toLowerCase().includes(text),
+    );
+  }, [query, repos]);
 
   const selected = useMemo(
     () => repos.filter((repo) => checked.has(repo.id)),
@@ -146,7 +179,7 @@ export function BackupPanel({
 
   const removeSource = async (source: BackupSource) => {
     const ok = await confirm(
-      `移除备份源「${source.name}」的登记？\n\n只删除 RepoLoom 里的记录，不会删除磁盘上的 bare 仓库或远端配置。`,
+      `移除备份源「${source.name}」的登记？\n\n只删除 RepoLoom 里的记录，磁盘上的仓库和远端配置都会保留。`,
       { title: "移除备份源", kind: "warning", okLabel: "移除", cancelLabel: "取消" },
     );
     if (!ok) return;
@@ -155,22 +188,26 @@ export function BackupPanel({
       const list = sources.filter((item) => item.id !== source.id);
       setSources(list);
       if (sourceId === source.id) setSourceId(list[0]?.id ?? null);
-      setSourceReport(null);
       notify("已移除备份源登记");
     } catch (error) {
       notify(String(error), "error");
     }
   };
 
-  const refreshReport = async () => {
-    if (sourceId == null) return;
-    setReportLoading(true);
+  const selectAgain = (ids: number[]) => {
+    setChecked(new Set(ids));
+    setQuery("");
+    setOffset(0);
+    backupForm.current?.scrollTo({ top: 0 });
+  };
+
+  const stopBackup = async () => {
+    setStopping(true);
     try {
-      setSourceReport(await api.backupSourceReport(sourceId));
+      if (!(await api.cancelBackup())) setStopping(false);
     } catch (error) {
+      setStopping(false);
       notify(String(error), "error");
-    } finally {
-      setReportLoading(false);
     }
   };
 
@@ -183,36 +220,42 @@ export function BackupPanel({
       notify("至少选择一个仓库", "error");
       return;
     }
-    const pushMode = !pushEnabled ? "none" : pushAll ? "all" : "current";
-    const ok = await confirm(
-      `为 ${selected.length} 个仓库在「${currentSource?.name ?? "备份源"}」下创建/更新远端「${remoteName}」${
-        pushEnabled ? (pushAll ? "，并推送全部分支" : "，并推送当前分支") : "，不推送"
-      }？\n\n这些仓库合计约 ${formatBytes(selectedBytes)}。网络盘上失败不会回滚已创建的 bare 仓库。`,
-      { title: "开始备份", kind: "warning", okLabel: "开始", cancelLabel: "取消" },
-    );
-    if (!ok) return;
-
-    setRunning(true);
-    setReport(null);
-    setProgress(null);
+    if (!currentSource || !remoteName.trim()) {
+      notify("请选择备份源并填写远端名称", "error");
+      return;
+    }
+    const { request, confirmation } = prepareBackup({
+      source: currentSource,
+      selected,
+      targetKind,
+      remoteName,
+      pushEnabled,
+      pushAll,
+      pushTags,
+      updateExisting,
+      convertNonBare,
+      adoptExisting,
+    });
     let unlisten: UnlistenFn | undefined;
     try {
-      unlisten = await onBackupProgress(setProgress);
-      const result = await api.applyBackup({
-        sourceId,
-        repoIds: checked.size === repos.length ? null : [...checked],
-        remoteName,
-        pushMode,
-        pushTags: pushEnabled && pushTags,
-        updateExisting,
-        convertNonBare,
-        adoptExisting,
+      const ok = await confirm(confirmation, {
+        title: "开始备份", kind: "warning", okLabel: "开始", cancelLabel: "取消",
       });
+      if (!ok) return;
+      unlisten = await onBackupProgress(setProgress);
+      setRunning(true);
+      setStopping(false);
+      setReport(null);
+      setProgress(null);
+      const result = await api.applyBackup(request);
       setReport(result);
       onChanged();
       setSourceReport(null);
+      const done = result.pendingRepoIds.length
+        ? `已停止 · 未处理 ${result.pendingRepoIds.length}`
+        : "备份完成";
       notify(
-        `备份完成：新建 ${result.created} · 转换 ${result.converted} · 推送 ${result.pushed} · 跳过 ${result.skipped} · 失败 ${result.failed}`,
+        `${done} · 推送 ${result.pushed} · 已是最新 ${result.upToDate} · 跳过 ${result.skipped} · 失败 ${result.failed}`,
         result.failed > 0 ? "error" : "ok",
       );
     } catch (error) {
@@ -220,6 +263,7 @@ export function BackupPanel({
     } finally {
       unlisten?.();
       setRunning(false);
+      setStopping(false);
     }
   };
 
@@ -227,7 +271,7 @@ export function BackupPanel({
     try {
       const added = await onIndexPath(path);
       if (added > 0) notify("已加入监控索引");
-      await refreshReport();
+      refreshReport();
     } catch (error) {
       notify(String(error), "error");
     }
@@ -241,7 +285,7 @@ export function BackupPanel({
       const cloned = await api.cloneFromSource(sourceId, path, parent);
       notify(`已克隆到 ${shortenPath(cloned, home)}`);
       await onIndexPath(cloned);
-      await refreshReport();
+      refreshReport();
     } catch (error) {
       notify(String(error), "error");
     }
@@ -309,7 +353,7 @@ export function BackupPanel({
   return (
     <>
       <div className="modal-backdrop" onClick={running ? undefined : onClose} />
-      <div className="modal backup-modal">
+      <div className="modal backup-modal" role="dialog" aria-modal="true" aria-label="备份与 Git 服务">
         <header className="modal-head">
           <div className="backup-head">
             <span className="backup-mark">
@@ -317,7 +361,7 @@ export function BackupPanel({
             </span>
             <div>
               <h2>备份与 Git 服务</h2>
-              <p>批量创建 bare 远端、推送分支，并核对备份源与监控目录的关系</p>
+              <p>将已提交的分支和标签备份到本地磁盘或已挂载的网络盘</p>
             </div>
           </div>
           <button className="icon-btn close" onClick={onClose} disabled={running} title="关闭">
@@ -345,9 +389,9 @@ export function BackupPanel({
         </div>
 
         {tab === "backup" && (
-          <div className="modal-body backup-body">
+          <div className="modal-body backup-body" ref={backupForm}>
             <section className="backup-section">
-              <div className="backup-grid">
+              <div className="backup-grid backup-config">
                 <label className="field">
                   <span>备份源</span>
                   <select
@@ -372,12 +416,41 @@ export function BackupPanel({
                     spellCheck={false}
                   />
                 </label>
+                <div className="field">
+                  <span>目标类型</span>
+                  <div className="backup-kind" role="radiogroup" aria-label="目标类型" aria-describedby="backup-kind-note">
+                    {(["bare", "worktree"] as const).map((kind) => (
+                      <label key={kind}>
+                        <input
+                          type="radio"
+                          name="backup-kind"
+                          value={kind}
+                          checked={targetKind === kind}
+                          onChange={() => setTargetKind(kind)}
+                          disabled={running}
+                        />
+                        <span>{backupTargetLabels[kind]}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
               </div>
               {currentSource && (
                 <p className="settings-note path-note" title={currentSource.path}>
                   {shortenPath(currentSource.path, home)}
                 </p>
               )}
+              <p className="backup-kind-note" id="backup-kind-note" aria-live="polite">
+                {worktree ? (
+                  <>
+                    在目标仓库设置 <code>{checkoutSetting}</code>，允许推送到已检出的分支并同步文件。
+                    <br />
+                    新建到「仓库名/」。推送其他分支不会切换目标的当前分支。
+                  </>
+                ) : (
+                  "新建到「仓库名.git/」，只保存 Git 数据，适合克隆和通过 Git 服务共享。"
+                )}
+              </p>
               {sources.length === 0 && (
                 <button className="ghost tiny" onClick={() => setTab("sources")}>
                   <Icon name="plus" size={13} />
@@ -395,22 +468,35 @@ export function BackupPanel({
                   </span>
                 </div>
                 <div className="backup-inline">
+                  <input
+                    type="search"
+                    className="backup-search"
+                    aria-label="查找待备份仓库"
+                    placeholder="搜索名称或路径"
+                    value={query}
+                    onChange={(event) => {
+                      setQuery(event.target.value);
+                      setOffset(0);
+                    }}
+                    disabled={running}
+                  />
                   <button
                     className="ghost tiny"
-                    onClick={() => setChecked(new Set(repos.map((repo) => repo.id)))}
+                    onClick={() => setChecked(new Set(filtered.map((repo) => repo.id)))}
                     disabled={running}
                   >
-                    全选
+                    {query.trim() ? "只选匹配项" : "全选"}
                   </button>
                   <button className="ghost tiny" onClick={() => setChecked(new Set())} disabled={running}>
                     清空
                   </button>
                 </div>
               </header>
-              <div className="backup-repo-list">
+              <div className="backup-repo-list" key={offset + ":" + query}>
                 {loading && <p className="settings-note">正在读取仓库…</p>}
                 {!loading && repos.length === 0 && <p className="settings-note">没有在管仓库。</p>}
-                {repos.map((repo) => (
+                {repos.length > 0 && filtered.length === 0 && <p className="settings-note">没有符合条件的仓库。</p>}
+                {filtered.slice(offset, offset + PAGE_SIZE).map((repo) => (
                   <label key={repo.id} className="backup-repo-row">
                     <input
                       type="checkbox"
@@ -427,6 +513,13 @@ export function BackupPanel({
                   </label>
                 ))}
               </div>
+              <RepoPagination
+                total={filtered.length}
+                offset={offset}
+                pageSize={PAGE_SIZE}
+                onChange={setOffset}
+                loading={running}
+              />
             </section>
 
             <section className="backup-section">
@@ -443,7 +536,7 @@ export function BackupPanel({
                   />
                   <span>
                     建好远端后立即推送
-                    <small>不勾选时只创建 bare，不传输提交</small>
+                    <small>取消后仅配置远端，不传输提交</small>
                   </span>
                 </label>
                 <label className="option-row">
@@ -466,8 +559,8 @@ export function BackupPanel({
                     disabled={running || !pushEnabled}
                   />
                   <span>
-                    同时推送 tags
-                    <small>--all 默认不包含 tags</small>
+                    同时推送标签
+                    <small>随分支一起推送，不覆盖已有同名标签</small>
                   </span>
                 </label>
                 <label className="option-row">
@@ -478,22 +571,24 @@ export function BackupPanel({
                     disabled={running}
                   />
                   <span>
-                    同名远端已存在时更新
-                    <small>只接受本地路径；HTTP/SSH 远端会跳过并报告</small>
+                    复用已有同名远端
+                    <small>仅限所选备份源内的单一本地地址</small>
                   </span>
                 </label>
-                <label className="option-row">
-                  <input
-                    type="checkbox"
-                    checked={convertNonBare}
-                    onChange={(event) => setConvertNonBare(event.target.checked)}
-                    disabled={running}
-                  />
-                  <span>
-                    目标不是 bare 时自动转换
-                    <small>原工作区会改名为 *.worktree-时间戳，不会删除</small>
-                  </span>
-                </label>
+                {!worktree && (
+                  <label className="option-row">
+                    <input
+                      type="checkbox"
+                      checked={convertNonBare}
+                      onChange={(event) => setConvertNonBare(event.target.checked)}
+                      disabled={running}
+                    />
+                    <span>
+                      允许将非裸仓库转换为 bare
+                      <small>原工作区会改名保留，选择带工作区时无需转换</small>
+                    </span>
+                  </label>
+                )}
                 <label className="option-row">
                   <input
                     type="checkbox"
@@ -502,75 +597,40 @@ export function BackupPanel({
                     disabled={running}
                   />
                   <span>
-                    复用没有 RepoLoom 标记的 bare
-                    <small>用于接管已有备份目录；同名不同源仍会报告冲突</small>
+                    {worktree ? "复用未标记的非裸仓库" : "复用未标记的 bare 仓库"}
+                    <small>
+                      {worktree
+                        ? "写入来源标记并启用 updateInstead，请先核对目标"
+                        : "写入来源标记，已属于其他仓库的目标会跳过"}
+                    </small>
                   </span>
                 </label>
+                {worktree && (
+                  <p className="backup-guard">
+                    目标有未提交改动时跳过。已有 bare 远端可保留，另取远端名即可并存。
+                  </p>
+                )}
               </div>
             </section>
 
-            {progress && (
-              <div className="backup-progress">
-                <div className="backup-progress-head">
-                  <span>
-                    {running ? "正在处理" : "最近进度"} {progress.index}/{progress.total}
-                  </span>
-                  <span className={progress.status}>{progress.repoName}</span>
+            <div ref={outcome} className="backup-outcome" aria-live="polite">
+              {running && !progress && <p className="settings-note">正在准备备份…</p>}
+              {running && progress && (
+                <div className="backup-progress">
+                  <div className="backup-progress-head">
+                    <span>
+                      已处理 {progress.index}/{progress.total}
+                    </span>
+                    <span className={progress.status}>{progress.repoName}</span>
+                  </div>
+                  <div className="backup-bar">
+                    <span style={{ width: `${(progress.index / Math.max(1, progress.total)) * 100}%` }} />
+                  </div>
+                  <p className="settings-note">{progress.message}</p>
                 </div>
-                <div className="backup-bar">
-                  <span style={{ width: `${(progress.index / Math.max(1, progress.total)) * 100}%` }} />
-                </div>
-                <p className="settings-note">{progress.message}</p>
-              </div>
-            )}
+              )}
 
-            {report && (
-              <section className="backup-section">
-                <header className="backup-section-head">
-                  <span>结果</span>
-                  <span className="count">
-                    {report.created} 新建 · {report.converted} 转换 · {report.pushed} 推送 ·
-                    {report.skipped} 跳过 · {report.failed} 失败
-                  </span>
-                </header>
-                <div className="backup-result-list">
-                  {report.results.map((result) => (
-                    <div key={result.repoId} className="backup-result">
-                      <span className={`backup-dot ${result.status}`} />
-                      <div>
-                        <span className="backup-result-name">{result.repoName}</span>
-                        <span className="backup-result-msg">{result.message}</span>
-                        {result.target && (
-                          <span className="backup-result-target" title={result.target}>
-                            {shortenPath(result.target, home)}
-                          </span>
-                        )}
-                      </div>
-                      <span className={`backup-status ${result.status}`}>
-                        {result.status === "ok"
-                          ? "完成"
-                          : result.status === "skipped"
-                            ? "跳过"
-                            : "失败"}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            <div className="backup-actions">
-              <span className="settings-note">
-                合计 {selected.length} 个 · {formatBytes(selectedBytes)}
-              </span>
-              <button
-                className="primary"
-                onClick={() => void runBackup()}
-                disabled={running || loading}
-              >
-                <Icon name="backup" size={15} />
-                {running ? "备份中…" : `开始备份 · ${selected.length}`}
-              </button>
+              {report && <BackupResults report={report} home={home} onSelect={selectAgain} />}
             </div>
           </div>
         )}
@@ -627,10 +687,7 @@ export function BackupPanel({
                     <li key={source.id}>
                       <button
                         className={source.id === sourceId ? "source-main active" : "source-main"}
-                        onClick={() => {
-                          setSourceId(source.id);
-                          setSourceReport(null);
-                        }}
+                        onClick={() => setSourceId(source.id)}
                       >
                         <span className="source-name">{source.name}</span>
                         <span className="source-path" title={source.path}>
@@ -662,7 +719,7 @@ export function BackupPanel({
                   </div>
                   <button
                     className="ghost tiny"
-                    onClick={() => void refreshReport()}
+                    onClick={refreshReport}
                     disabled={reportLoading}
                   >
                     <Icon name="refresh" size={12} />
@@ -671,13 +728,12 @@ export function BackupPanel({
                 </header>
                 {sourceReport && (
                   <p className="settings-note">
-                    源内有 {sourceReport.repos.length} 个仓库；{sourceReport.unmatched} 个有源但监控处没有；
-                    {sourceReport.monitoredWithoutSource} 个监控仓库没有使用该源。
+                    该备份源内共 {sourceReport.repos.length} 个仓库，另有 {sourceReport.monitoredWithoutSource} 个在管仓库未关联此备份源。
                   </p>
                 )}
                 {sourceReport && sourceReport.repos.length > 0 && (
-                  <div className="source-repo-list">
-                    {sourceReport.repos.map((item) => (
+                  <BackupRows items={sourceReport.repos} className="source-repo-list">
+                    {(item) => (
                       <div key={item.path} className="source-repo">
                         <span className={`backup-dot ${item.matchedRepoId ? "ok" : "skip"}`} />
                         <div className="source-repo-main">
@@ -686,11 +742,13 @@ export function BackupPanel({
                             {shortenPath(item.path, home)}
                           </span>
                           <span className="settings-note">
-                            {item.bare ? "bare" : "非 bare 工作区"}
+                            {backupTargetLabels[item.bare ? "bare" : "worktree"]}
+                            {item.branch && ` · ${item.branch}`}
                             {item.matchedRepoPath
                               ? ` · 已监控：${shortenPath(item.matchedRepoPath, home)}`
                               : " · 监控列表中没有对应仓库"}
                           </span>
+                          {!item.bare && <ReceiveSetting sourceId={sourceReport.source.id} path={item.path} />}
                         </div>
                         <div className="backup-inline">
                           {!item.matchedRepoId && !item.bare && (
@@ -701,22 +759,21 @@ export function BackupPanel({
                               加入索引
                             </button>
                           )}
-                          {item.bare && (
-                            <button
-                              className="ghost tiny"
-                              onClick={() => void cloneSourceRepo(item.path)}
-                            >
-                              克隆
-                            </button>
-                          )}
+                          <button
+                            className="ghost tiny"
+                            title="克隆已提交的内容到新目录"
+                            onClick={() => void cloneSourceRepo(item.path)}
+                          >
+                            克隆
+                          </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  </BackupRows>
                 )}
                 {!sourceReport && !reportLoading && (
                   <p className="settings-note">
-                    点击“重新检查”核对源内的 bare 仓库与监控仓库的远端关系。
+                    点击“重新检查”核对备份源内各仓库与监控仓库的远端关系。
                   </p>
                 )}
               </section>
@@ -790,7 +847,7 @@ export function BackupPanel({
                 </span>
               </label>
               <p className="settings-note">
-                服务只暴露所选备份源下的 bare 仓库。自定义名称仅用于显示，不影响 git:// 地址。
+                服务仅共享启动时发现的裸仓库。新增裸仓库后请重启服务，带工作区的仓库仅在本地使用。
               </p>
               <div className="backup-inline">
                 {!server?.running ? (
@@ -849,10 +906,36 @@ export function BackupPanel({
         )}
 
         <footer className="modal-foot">
-          <span>操作只影响本地仓库与所选备份源；不会删除工作区文件</span>
-          <button className="ghost tiny" onClick={onClose} disabled={running}>
-            关闭
-          </button>
+          {tab === "backup" ? (
+            <>
+              <span aria-live="polite">
+                {stopping
+                  ? "正在等待当前仓库完成，已完成的备份会保留"
+                  : `已选 ${selected.length} / ${repos.length} 个仓库 · 本地占用 ${formatBytes(selectedBytes)}`}
+              </span>
+              {running && selected.length > 1 ? (
+                <button className="ghost" onClick={() => void stopBackup()} disabled={stopping}>
+                  {stopping ? "正在停止…" : "当前仓库完成后停止"}
+                </button>
+              ) : (
+                <button
+                  className="primary"
+                  onClick={() => void runBackup()}
+                  disabled={running || loading || !currentSource || !remoteName.trim() || selected.length === 0}
+                >
+                  <Icon name="backup" size={15} />
+                  {running ? "备份中…" : `开始备份 · ${selected.length}`}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <span>移除备份源登记会保留磁盘上的仓库和远端设置</span>
+              <button className="ghost tiny" onClick={onClose}>
+                关闭
+              </button>
+            </>
+          )}
         </footer>
       </div>
     </>

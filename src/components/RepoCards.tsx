@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Repo } from "../types";
 import { Icon } from "./Icon";
 import { RepoActionMenu, useRepoActionMenu } from "./RepoActionMenu";
@@ -15,7 +16,7 @@ interface RepoCardsProps {
   onRemove: (repo: Repo, scope: "index" | "git" | "directory") => void;
 }
 
-export function RepoCards({
+export const RepoCards = memo(function RepoCards({
   repos,
   selectedId,
   home,
@@ -135,4 +136,4 @@ export function RepoCards({
       />
     </div>
   );
-}
+});

@@ -1,8 +1,10 @@
+import type { BackupRequest } from "./backup";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppInfo,
   BackupProgress,
+  BackupRepo,
   BackupReport,
   BackupSource,
   BackupSourceReport,
@@ -11,6 +13,7 @@ import type {
   IgnoredPath,
   Repo,
   RepoDetail,
+  RepoPage,
   RepoQuery,
   Root,
   ScanProgress,
@@ -31,6 +34,7 @@ export const api = {
   setRootEnabled: (id: number, enabled: boolean) =>
     invoke<void>("set_root_enabled", { id, enabled }),
   listRepos: (query: RepoQuery) => invoke<Repo[]>("list_repos", { query }),
+  listRepoPage: (query: RepoQuery) => invoke<RepoPage>("list_repo_page", { query }),
   repoIcon: (path: string) => invoke<string | null>("repo_icon", { path }),
   stats: () => invoke<Stats>("stats"),
   toggleFavorite: (id: number) => invoke<boolean>("toggle_favorite", { id }),
@@ -45,32 +49,17 @@ export const api = {
   openRepo: (id: number, mode: "finder" | "editor" | "terminal") =>
     invoke<void>("open_repo", { id, mode }),
   scan: (rootIds?: number[]) => invoke<ScanSummary>("scan", { rootIds: rootIds ?? null }),
+  listBackupRepos: () => invoke<BackupRepo[]>("list_backup_repos"),
   listBackupSources: () => invoke<BackupSource[]>("list_backup_sources"),
   addBackupSource: (name: string, path: string) =>
     invoke<BackupSource>("add_backup_source", { name, path }),
   removeBackupSource: (id: number) => invoke<void>("remove_backup_source", { id }),
   backupSourceReport: (id: number) =>
     invoke<BackupSourceReport>("backup_source_report", { id }),
-  applyBackup: (options: {
-    sourceId: number;
-    repoIds: number[] | null;
-    remoteName: string;
-    pushMode: "all" | "current" | "none";
-    pushTags: boolean;
-    updateExisting: boolean;
-    convertNonBare: boolean;
-    adoptExisting: boolean;
-  }) =>
-    invoke<BackupReport>("apply_backup", {
-      sourceId: options.sourceId,
-      repoIds: options.repoIds,
-      remoteName: options.remoteName,
-      pushMode: options.pushMode,
-      pushTags: options.pushTags,
-      updateExisting: options.updateExisting,
-      convertNonBare: options.convertNonBare,
-      adoptExisting: options.adoptExisting,
-    }),
+  backupReceiveSetting: (sourceId: number, repoPath: string) =>
+    invoke<string | null>("backup_receive_setting", { sourceId, repoPath }),
+  applyBackup: (options: BackupRequest) => invoke<BackupReport>("apply_backup", { ...options }),
+  cancelBackup: () => invoke<boolean>("cancel_backup"),
   cloneFromSource: (sourceId: number, repoPath: string, destParent: string) =>
     invoke<string>("clone_from_source", { sourceId, repoPath, destParent }),
   startGitServer: (options: {
@@ -86,10 +75,6 @@ export const api = {
 
 export function onScanProgress(handler: (payload: ScanProgress) => void) {
   return listen<ScanProgress>("scan:progress", (event) => handler(event.payload));
-}
-
-export function onScanFinished(handler: (payload: ScanSummary) => void) {
-  return listen<ScanSummary>("scan:finished", (event) => handler(event.payload));
 }
 
 export function onBackupProgress(handler: (payload: BackupProgress) => void) {

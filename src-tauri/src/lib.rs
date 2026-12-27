@@ -10,9 +10,16 @@ pub mod server;
 pub mod tools;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,8 +34,7 @@ pub fn run() {
             let state = commands::AppState {
                 db: Arc::new(db),
                 data_dir: data_dir.clone(),
-                scanning: Arc::new(AtomicBool::new(false)),
-                cancel: Arc::new(AtomicBool::new(false)),
+                index_work: Default::default(),
                 server: std::sync::Mutex::new(None),
             };
             app.manage(state);
@@ -41,12 +47,16 @@ pub fn run() {
             commands::remove_root,
             commands::set_root_enabled,
             commands::list_repos,
+            commands::list_repo_page,
             commands::repo_icon,
+            commands::list_backup_repos,
             commands::list_backup_sources,
             commands::add_backup_source,
             commands::remove_backup_source,
             commands::backup_source_report,
+            commands::backup_receive_setting,
             commands::apply_backup,
+            commands::cancel_backup,
             commands::clone_from_source,
             commands::start_git_server,
             commands::stop_git_server,

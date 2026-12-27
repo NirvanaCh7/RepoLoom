@@ -3,7 +3,7 @@ export interface AppInfo {
   version: string;
 }
 
-export type ToolStatus = "ok" | "warn" | "missing";
+export type ToolStatus = "ok" | "warn" | "error" | "missing";
 
 export interface ToolCheck {
   id: string;
@@ -71,6 +71,8 @@ export interface IgnoredPath {
   createdAt: number;
 }
 
+export type BackupRepo = Pick<Repo, "id" | "name" | "path" | "branch" | "sizeBytes">;
+
 export interface BackupSource {
   id: number;
   name: string;
@@ -83,6 +85,7 @@ export interface SourceRepo {
   name: string;
   path: string;
   bare: boolean;
+  branch: string | null;
   matchedRepoId: number | null;
   matchedRepoName: string | null;
   matchedRepoPath: string | null;
@@ -105,18 +108,24 @@ export interface BackupResult {
   action: string;
   message: string;
   pushed: boolean;
+  upToDate: boolean;
   branchCount: number;
 }
+
+export type BackupTargetKind = "bare" | "worktree";
 
 export interface BackupReport {
   sourceId: number;
   sourceName: string;
   remoteName: string;
+  targetKind: BackupTargetKind;
   pushMode: string;
   results: BackupResult[];
+  pendingRepoIds: number[];
   created: number;
   converted: number;
   pushed: number;
+  upToDate: number;
   skipped: number;
   failed: number;
 }
@@ -150,6 +159,13 @@ export interface RepoQuery {
   sort?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface RepoPage {
+  repos: Repo[];
+  total: number;
+  withRemote: number;
+  offset: number;
 }
 
 export interface Remote {
@@ -207,6 +223,7 @@ export interface ScanSummary {
   found: number;
   durationMs: number;
   canceled: boolean;
+  incompleteRoots: string[];
 }
 
 export type FilterKey = "all" | "favorite" | "dirty" | "missing";

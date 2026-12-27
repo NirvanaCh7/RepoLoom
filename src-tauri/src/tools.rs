@@ -1,10 +1,12 @@
+pub(crate) mod backup_check;
+
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::db::Db;
 use crate::models::{DoctorReport, ToolCheck};
@@ -150,13 +152,6 @@ pub fn git_bin() -> Option<PathBuf> {
 
 pub fn refresh_git() {
     *GIT_BIN.lock().unwrap() = None;
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 fn check(
@@ -481,12 +476,29 @@ fn open_check() -> ToolCheck {
     }
 }
 
+/// A backup destination may already contain user files or another running check.
+/// Only write through a newly created handle, and only clean up our own probe.
+pub(crate) fn check_writable(dir: &Path) -> io::Result<()> {
+    let pid = std::process::id();
+    for attempt in 0..16 {
+        let path = dir.join(format!(".repoloom-write-{pid}-{attempt}"));
+        let mut file = match fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let written = file.write_all(b"ok");
+        drop(file);
+        let removed = fs::remove_file(path);
+        return written.and(removed);
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 fn storage_check(db: &Db, data_dir: &Path) -> Vec<ToolCheck> {
     let mut checks = Vec::new();
 
-    let probe_file = data_dir.join(".repoloom-write-probe");
-    let writable = fs::write(&probe_file, b"ok").is_ok() && fs::remove_file(&probe_file).is_ok();
-    checks.push(if writable {
+    checks.push(if check_writable(data_dir).is_ok() {
         check(
             "data-dir",
             "索引存储目录",
@@ -629,16 +641,26 @@ pub fn run_checks(db: &Db, data_dir: &Path) -> DoctorReport {
     refresh_git();
     let git = git_bin();
 
-    let mut checks = Vec::new();
     let git_check = git_check();
-    checks.push(git_check.clone());
-    checks.push(git_identity_check(git.as_deref()));
-    checks.push(gh_check());
-    checks.push(git_lfs_check(git.as_deref()));
-    checks.push(open_check());
-    checks.push(path_check());
-    checks.extend(storage_check(db, data_dir));
-    checks.push(roots_check(db));
+    let checks = std::thread::scope(|scope| {
+        let probe = git
+            .as_deref()
+            .map(|bin| scope.spawn(move || backup_check::report(bin)));
+        let mut checks = vec![
+            git_check.clone(),
+            git_identity_check(git.as_deref()),
+            gh_check(),
+            git_lfs_check(git.as_deref()),
+            open_check(),
+            path_check(),
+        ];
+        checks.extend(storage_check(db, data_dir));
+        checks.push(roots_check(db));
+        if let Some(probe) = probe {
+            checks.insert(1, probe.join().expect("local Git check"));
+        }
+        checks
+    });
 
     let warnings = checks.iter().filter(|c| c.status == "warn").count() as i64;
     let missing = checks.iter().filter(|c| c.status == "missing").count() as i64;
@@ -649,7 +671,7 @@ pub fn run_checks(db: &Db, data_dir: &Path) -> DoctorReport {
 
     DoctorReport {
         checks,
-        generated_at: now_ms(),
+        generated_at: crate::now_ms(),
         ready,
         git_path: git_check.path.clone(),
         warnings,
@@ -694,10 +716,32 @@ mod tests {
     }
 
     #[test]
+    fn write_checks_leave_existing_files_intact() {
+        let pid = std::process::id();
+        let dir = env::temp_dir().join(format!("repoloom-probe-{pid}-{}", crate::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let existing = [
+            dir.join(".repoloom-write-probe"),
+            dir.join(".repoloom-write-test"),
+            dir.join(format!(".repoloom-write-{pid}-0")),
+        ];
+        for path in &existing {
+            fs::write(path, b"keep me").unwrap();
+        }
+        check_writable(&dir).unwrap();
+        assert!(check_writable(&existing[0]).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), existing.len());
+        for path in existing {
+            assert_eq!(fs::read(path).unwrap(), b"keep me");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn doctor_reports_required_checks() {
-        let dir = std::env::temp_dir().join(format!("repoloom-doctor-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        let dir = env::temp_dir().join(format!("repoloom-doctor-{pid}-{}", crate::now_ms()));
+        fs::create_dir(&dir).unwrap();
         let db = Db::open(&dir.join("index.db")).unwrap();
         let report = run_checks(&db, &dir);
 
@@ -708,6 +752,20 @@ mod tests {
             );
         }
         assert!(report.ready, "required checks must pass");
+        let backup = report
+            .checks
+            .iter()
+            .find(|c| c.id == "git-worktree-push")
+            .unwrap();
+        assert!(!backup.required);
+        assert!(
+            matches!(backup.status.as_str(), "ok" | "warn"),
+            "{backup:?}"
+        );
+        assert!(matches!(
+            backup_check::detect(&git_bin().unwrap(), false),
+            backup_check::Support::Native | backup_check::Support::NeedsReceiver(_)
+        ));
         assert_eq!(
             report
                 .checks
@@ -716,6 +774,7 @@ mod tests {
                 .map(|c| c.status.as_str()),
             Some("ok")
         );
-        let _ = fs::remove_dir_all(&dir);
+        drop(db);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -53,6 +53,15 @@ pub struct Repo {
     pub root_path: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoPage {
+    pub repos: Vec<Repo>,
+    pub total: i64,
+    pub with_remote: i64,
+    pub offset: i64,
+}
+
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RepoQuery {
@@ -135,6 +144,7 @@ pub struct ScanSummary {
     pub found: i64,
     pub duration_ms: u64,
     pub canceled: bool,
+    pub incomplete_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +152,17 @@ pub struct ScanSummary {
 pub struct AppInfo {
     pub home: String,
     pub version: String,
+}
+
+/// Minimal snapshot for selecting and processing a backup batch.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRepo {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub size_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +181,7 @@ pub struct SourceRepo {
     pub name: String,
     pub path: String,
     pub bare: bool,
+    pub branch: Option<String>,
     pub matched_repo_id: Option<i64>,
     pub matched_repo_name: Option<String>,
     pub matched_repo_path: Option<String>,
@@ -175,6 +197,14 @@ pub struct BackupSourceReport {
     pub monitored_without_source: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupTargetKind {
+    #[default]
+    Bare,
+    Worktree,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupResult {
@@ -188,6 +218,7 @@ pub struct BackupResult {
     pub action: String,
     pub message: String,
     pub pushed: bool,
+    pub up_to_date: bool,
     pub branch_count: i64,
 }
 
@@ -197,11 +228,15 @@ pub struct BackupReport {
     pub source_id: i64,
     pub source_name: String,
     pub remote_name: String,
+    pub target_kind: BackupTargetKind,
     pub push_mode: String,
     pub results: Vec<BackupResult>,
+    /// Untouched repositories after a cooperative stop. They can be selected again.
+    pub pending_repo_ids: Vec<i64>,
     pub created: i64,
     pub converted: i64,
     pub pushed: i64,
+    pub up_to_date: i64,
     pub skipped: i64,
     pub failed: i64,
 }
@@ -235,7 +270,7 @@ pub struct GitServerStatus {
 pub struct ToolCheck {
     pub id: String,
     pub label: String,
-    /// `ok` | `warn` | `missing`
+    /// `ok` | `warn` | `error` | `missing`
     pub status: String,
     pub required: bool,
     pub version: Option<String>,

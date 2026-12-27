@@ -9,7 +9,7 @@ interface RepoDetailPanelProps {
   id: number | null;
   home: string;
   onClose: () => void;
-  onChanged: (repo: Repo) => void;
+  onChanged: () => void;
   onRemove: (repo: Repo, scope: "index" | "git" | "directory") => void;
   notify: (message: string, kind?: "error" | "ok") => void;
 }
@@ -26,7 +26,8 @@ export function RepoDetailPanel({
   const [loading, setLoading] = useState(false);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [savedNotes, setSavedNotes] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     if (id == null) {
@@ -36,6 +37,7 @@ export function RepoDetailPanel({
     let canceled = false;
     setLoading(true);
     setDetail(null);
+    setSavedNotes(null);
     api
       .getRepoDetail(id)
       .then((data) => {
@@ -57,20 +59,17 @@ export function RepoDetailPanel({
   const repo = detail?.repo;
   const busy = loading && !repo;
 
-  const reload = async () => {
-    if (id == null) return;
-    const data = await api.getRepoDetail(id);
-    setDetail(data);
-    setNotes(data.repo.notes ?? "");
-    onChanged(data.repo);
-  };
-
   const toggleFavorite = async () => {
     if (!repo) return;
     try {
-      await api.toggleFavorite(repo.id);
-      await reload();
-      notify(repo.favorite ? "已取消收藏" : "已收藏");
+      const favorite = await api.toggleFavorite(repo.id);
+      setDetail((current) =>
+        current?.repo.id === repo.id
+          ? { ...current, repo: { ...current.repo, favorite } }
+          : current,
+      );
+      onChanged();
+      notify(favorite ? "已收藏" : "已取消收藏");
     } catch (error) {
       notify(String(error), "error");
     }
@@ -78,13 +77,17 @@ export function RepoDetailPanel({
 
   const refresh = async () => {
     if (!repo) return;
+    setRefreshing(true);
     try {
-      const updated = await api.refreshRepo(repo.id);
-      onChanged(updated);
-      await reload();
+      await api.refreshRepo(repo.id);
+      onChanged();
+      const data = await api.getRepoDetail(repo.id);
+      setDetail((current) => (current?.repo.id === repo.id ? data : current));
       notify("已刷新仓库状态");
     } catch (error) {
       notify(String(error), "error");
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -102,8 +105,7 @@ export function RepoDetailPanel({
     setSaving(true);
     try {
       await api.setNotes(repo.id, notes);
-      setSavedAt(Date.now());
-      onChanged({ ...repo, notes });
+      setSavedNotes(notes);
       notify("备注已保存");
     } catch (error) {
       notify(String(error), "error");
@@ -111,8 +113,6 @@ export function RepoDetailPanel({
       setSaving(false);
     }
   };
-
-
 
   return (
     <>
@@ -278,9 +278,9 @@ export function RepoDetailPanel({
             <section className="drawer-section">
               <header className="section-head">
                 <span>最近提交</span>
-                <button className="ghost tiny" onClick={refresh}>
+                <button className="ghost tiny" onClick={refresh} disabled={refreshing}>
                   <Icon name="refresh" size={12} />
-                  刷新
+                  {refreshing ? "刷新中…" : "刷新"}
                 </button>
               </header>
               {detail?.commits.length ? (
@@ -305,16 +305,13 @@ export function RepoDetailPanel({
             <section className="drawer-section">
               <header className="section-head">
                 <span>备注</span>
-                {savedAt && <span className="count">已保存</span>}
+                {savedNotes === notes && <span className="count">已保存</span>}
               </header>
               <textarea
                 className="notes"
                 value={notes}
                 placeholder="给这个仓库记点什么，例如它的用途、部署位置、待办…"
-                onChange={(event) => {
-                  setNotes(event.target.value);
-                  setSavedAt(null);
-                }}
+                onChange={(event) => setNotes(event.target.value)}
                 rows={3}
               />
               <div className="notes-actions">
@@ -325,7 +322,7 @@ export function RepoDetailPanel({
             </section>
 
             <div className="drawer-actions">
-              <button className="ghost" onClick={toggleFavorite}>
+              <button className="ghost" onClick={toggleFavorite} disabled={refreshing}>
                 <Icon name="star" size={14} filled={repo.favorite} />
                 {repo.favorite ? "取消收藏" : "收藏"}
               </button>

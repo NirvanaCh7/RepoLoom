@@ -1,5 +1,14 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::db::Db;
+use crate::gitinfo;
+use crate::models::{ScanProgress, ScanSummary};
+use crate::{now_ms, tools};
 
 const PRUNE_DIRS: &[&str] = &[
     "node_modules",
@@ -26,73 +35,180 @@ const PRUNE_DIRS: &[&str] = &[
     ".Trash",
 ];
 
-fn is_repo(path: &Path) -> bool {
-    let dot_git = path.join(".git");
-    if dot_git.exists() {
-        return true;
+fn is_repo(path: &Path) -> std::io::Result<bool> {
+    if path.join(".git").try_exists()? {
+        return Ok(true);
     }
     let looks_bare = path
         .file_name()
-        .map(|n| n.to_string_lossy().ends_with(".git"))
-        .unwrap_or(false);
-    looks_bare && path.join("HEAD").is_file() && path.join("objects").is_dir()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".git"));
+    Ok(looks_bare && path.join("HEAD").is_file() && path.join("objects").is_dir())
 }
 
-/// Walk a root and collect git repository work trees, skipping heavy build/vendor folders.
-pub fn discover(root: &Path, max_depth: usize, cancel: &AtomicBool) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    if !root.is_dir() {
-        return found;
-    }
-    if is_repo(root) {
-        found.push(root.to_path_buf());
-        return found;
-    }
+struct Discovery {
+    paths: Vec<PathBuf>,
+    complete: bool,
+}
 
-    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+/// Walk a root and collect git repositories, skipping heavy build/vendor folders.
+pub fn discover(root: &Path, max_depth: usize, cancel: &AtomicBool) -> Vec<PathBuf> {
+    walk(root, max_depth, cancel, &HashSet::new()).paths
+}
+
+fn walk(root: &Path, max_depth: usize, cancel: &AtomicBool, roots: &HashSet<&Path>) -> Discovery {
+    let mut paths = Vec::new();
+    let mut complete = true;
+    let mut stack = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        // Each registered root owns its subtree, even when paused or not selected.
+        if depth > 0 && roots.contains(dir.as_path()) {
+            continue;
+        }
+        match is_repo(&dir) {
+            Ok(true) => {
+                paths.push(dir);
+                continue;
+            }
+            Err(_) => {
+                complete = false;
+                continue;
+            }
+            Ok(false) => {}
+        }
         if depth >= max_depth {
             continue;
         }
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            complete = false;
+            continue;
         };
-        let mut children: Vec<(PathBuf, bool)> = Vec::new();
-        for entry in entries.flatten() {
-            let file_type = match entry.file_type() {
-                Ok(t) => t,
-                Err(_) => continue,
+        for entry in entries {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
             };
-            if file_type.is_symlink() {
+            let Ok(ty) = entry.file_type() else {
+                complete = false;
+                continue;
+            };
+            if !ty.is_dir() {
                 continue;
             }
-            if !file_type.is_dir() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || PRUNE_DIRS.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
-                continue;
-            }
-            if PRUNE_DIRS.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
-                continue;
-            }
-            children.push((entry.path(), false));
-        }
-        children.sort_by(|a, b| a.0.cmp(&b.0));
-        // Push in reverse so traversal visits in sorted order.
-        for (child, _) in children.into_iter().rev() {
-            if is_repo(&child) {
-                found.push(child);
-            } else {
-                stack.push((child, depth + 1));
-            }
+            stack.push((entry.path(), depth + 1));
         }
     }
-    found.sort();
-    found.dedup();
-    found
+    paths.sort_unstable();
+    Discovery { paths, complete }
+}
+
+/// Discovery and Git work run outside the DB lock. Only complete roots can
+/// provide negative evidence: an unreadable mount is not an empty directory.
+pub fn scan(
+    db: &Db,
+    root_ids: Option<&[i64]>,
+    cancel: &AtomicBool,
+    progress: impl Fn(ScanProgress) + Sync,
+) -> Result<ScanSummary, String> {
+    if tools::git_bin().is_none() {
+        return Err("未找到可用的 git，无法读取仓库信息。请打开“环境自检”查看修复建议。".into());
+    }
+    let started = Instant::now();
+    let started_ms = now_ms();
+    let registered = db.list_roots()?;
+    let roots = registered.iter().map(|r| Path::new(&r.path)).collect();
+    let selected: Vec<_> = registered
+        .iter()
+        .filter(|r| root_ids.map_or(r.enabled, |ids| ids.contains(&r.id)))
+        .collect();
+    if selected.is_empty() {
+        return Err("没有可扫描的目录，请先添加一个目录".into());
+    }
+    let ignored = db.ignored_set()?;
+    let mut probes = Vec::new();
+    let mut completed = Vec::new();
+    let mut incomplete_roots = Vec::new();
+    for root in selected {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        progress(ScanProgress {
+            phase: "discover".into(),
+            root: Some(root.path.clone()),
+            current: 0,
+            total: 0,
+            repo: None,
+        });
+        let mut discovery = walk(Path::new(&root.path), 10, cancel, &roots);
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        discovery
+            .paths
+            .retain(|p| !ignored.contains(p.to_string_lossy().as_ref()));
+        let total = discovery.paths.len();
+        if total > 0 {
+            progress(ScanProgress {
+                phase: "probe".into(),
+                root: Some(root.path.clone()),
+                current: 0,
+                total,
+                repo: None,
+            });
+        }
+        let heads = db.indexed_heads(root.id)?;
+        let counter = AtomicUsize::new(0);
+        let collected: Vec<_> = discovery
+            .paths
+            .par_iter()
+            .filter_map(|path| {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let old = heads.get(path.to_string_lossy().as_ref());
+                let probe = gitinfo::probe_for_scan(path, cancel, old);
+                let done = counter.fetch_add(1, Ordering::Relaxed) + 1;
+                if done.is_multiple_of(15) || done == total {
+                    progress(ScanProgress {
+                        phase: "probe".into(),
+                        root: Some(root.path.clone()),
+                        current: done,
+                        total,
+                        repo: Some(path.to_string_lossy().into_owned()),
+                    });
+                }
+                probe.map(|p| (p, Some(root.id)))
+            })
+            .collect();
+
+        if discovery.complete && collected.len() == total {
+            completed.push(root.id);
+        } else {
+            incomplete_roots.push(root.path.clone());
+        }
+        probes.extend(collected);
+    }
+
+    let elapsed = started.elapsed().as_millis() as i64;
+    let result = db.commit_scan(&probes, &completed, started_ms, elapsed, cancel)?;
+    let (added, updated, missing) = result.unwrap_or_default();
+    Ok(ScanSummary {
+        added,
+        updated,
+        missing,
+        found: added + updated,
+        canceled: result.is_none(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        incomplete_roots,
+    })
 }
