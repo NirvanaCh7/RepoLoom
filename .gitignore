@@ -31,10 +31,19 @@ src-tauri/gen/schemas/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# 本地审查记录与截图
+/OPEN_SOURCE_AUDIT.md
+/.screenshots/
 
 # 日志与覆盖率
 logs/

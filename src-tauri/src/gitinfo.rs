@@ -213,7 +213,7 @@ pub fn split_remote_url(url: &str) -> (Option<String>, Option<String>, Option<St
             && (host_part.contains('@')
                 || (!host_part.contains('/') && !path_part.starts_with('/')))
         {
-            // Windows drive paths (C:\repos\VDR) are local, not scp-like.
+            // A Windows drive letter indicates a local path.
             let win_drive = host_part.len() == 1
                 && host_part
                     .chars()
@@ -659,35 +659,35 @@ mod tests {
     #[test]
     fn local_paths_are_not_missing_remotes() {
         assert_eq!(
-            split_remote_url("/Users/x/Repositories/VDR"),
+            split_remote_url("/Users/x/Repositories/demo-project"),
             (
                 Some("local".into()),
                 Some("Repositories".into()),
-                Some("VDR".into())
+                Some("demo-project".into())
             )
         );
         assert_eq!(
-            split_remote_url("file:///Users/x/Repositories/VDR.git"),
+            split_remote_url("file:///Users/x/Repositories/demo-project.git"),
             (
                 Some("local".into()),
                 Some("Repositories".into()),
-                Some("VDR".into())
+                Some("demo-project".into())
             )
         );
         assert_eq!(
-            split_remote_url("~/Library/CloudStorage/VDR"),
+            split_remote_url("~/Library/CloudStorage/demo-project"),
             (
                 Some("local".into()),
                 Some("CloudStorage".into()),
-                Some("VDR".into())
+                Some("demo-project".into())
             )
         );
         assert_eq!(
-            split_remote_url(r"C:\repos\VDR"),
+            split_remote_url(r"C:\repos\demo-project"),
             (
                 Some("local".into()),
                 Some("repos".into()),
-                Some("VDR".into())
+                Some("demo-project".into())
             )
         );
     }
@@ -695,11 +695,11 @@ mod tests {
     #[test]
     fn scp_remotes_still_parse() {
         assert_eq!(
-            split_remote_url("git@github.com:acme/VDR.git"),
+            split_remote_url("git@github.com:acme/demo-project.git"),
             (
                 Some("github.com".into()),
                 Some("acme".into()),
-                Some("VDR".into())
+                Some("demo-project".into())
             )
         );
     }
