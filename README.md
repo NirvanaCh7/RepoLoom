@@ -252,11 +252,12 @@ git -C "/Volumes/备份盘/项目名" config --local --get receive.denyCurrentBr
 | Agent | Model | 内容 |
 | --- | --- | --- |
 | ChatGPT | - | 项目名称来源、计划 |
-| 豆包 | Deepseek V4.1 Flash (high) | 脚手架，本地基础功能 |
+| 豆包 | Deepseek V4.1 Flash 1017 (high) | 脚手架，本地基础功能 |
 | Codex | GPT-5.6 Terra (xhigh) | SVG 图标 |
 | QwenWork | Qwen4-Max、| 审计 |
-| 千问办公| MiniMax-M3.1-Flash|审计 |
-| TraeCN | Kuka-T (max) | 计划 |
+| 千问办公| MiniMax-M3.1-Flash| 审计 |
+| TraeCN | Coze-2.2-Turbo/Kuka-T (max) | 计划 |
+| Codex | GPT-6.3 Astra (max+) | GitHub相关功能 |
 
 
 ## 许可证

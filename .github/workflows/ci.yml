@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: "26.7.0"
-  PNPM_VERSION: "12.25.1"
+  NODE_VERSION: "26.15.1"
+  PNPM_VERSION: "12.31.0"
 
 jobs:
   macos:
@@ -57,10 +57,10 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   windows:
     name: Windows index tests and clippy
@@ -104,10 +104,10 @@ jobs:
         run: pnpm build
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Test backup, index and migrations
-        run: cargo test --manifest-path src-tauri/Cargo.toml --test backup --test database --test indexer
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --test backup --test database --test indexer
 
       - name: Test GitHub workspace with local fixtures
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib github::
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib "github::"
