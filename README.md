@@ -8,11 +8,11 @@
 
 RepoLoom 是一个本地优先的 Git 仓库管理工具，使用 Tauri 2、React、TypeScript 和 SQLite。无需登录即可扫描和检索本地仓库、管理备份、运行轻量 Git 服务，以及在本机收藏 GitHub 仓库。
 
-开发版新增 [GitHub 工作台](docs/github-workspace.md)，支持隐秘 Star、完整克隆、ZIP 更新审查、独立私有副本、原生 fork 同步、GitHub Star、仓库和事项关注、与我相关的 Issue 和 PR、Actions 运行记录和用量账单。已发布的安装包可能还没有这些功能。
+v0.2.0 新增 [GitHub 工作台](docs/github-workspace.md)，支持隐秘 Star、完整克隆、ZIP 更新审查、独立私有副本、原生 fork 同步、GitHub Star、仓库和事项关注、与我相关的 Issue 和 PR、Actions 运行记录和用量账单。换机时可通过[备份位置的 JSON 清单](docs/backup-locations.md)恢复仓库与多个远端。
 
 ## 下载与安装
 
-从 [Releases](https://github.com/NirvanaCh7/RepoLoom/releases) 选择对应平台的文件。请先核对下载来源与发布页的文件摘要。以下说明适用于当前分支打出的包，历史版本的脚本和附件可能不同。首个版本 v0.1.0 未提供 Windows 免安装版。
+从 [Releases](https://github.com/NirvanaCh7/RepoLoom/releases) 选择对应平台的文件。请先核对下载来源与发布页的文件摘要。以下说明适用于 v0.2.0。首个版本 v0.1.0 未提供 Windows 免安装版。
 
 - **macOS · Apple Silicon**　选择 `RepoLoom_*_macos-arm64.dmg`，将 `RepoLoom.app` 拖入「应用程序」。应用使用临时签名，尚未做 Developer ID 签名或 Apple 公证。新版 DMG 的 `首次打开.command` 仅检查签名完整性，不修改文件或安全设置。也可用 `codesign --verify --deep --strict /Applications/RepoLoom.app` 验证。临时签名不能证明发布者身份，遇到警告请先停止安装，参阅 [Apple 安全说明](https://support.apple.com/zh-cn/102445)。
 - **Windows 10/11 · x64**　需 WebView2。`-setup.exe` 是 NSIS 安装包，`-portable.exe` 可直接运行，不创建开始菜单快捷方式或卸载记录。两者均未做发布者签名。免安装版仍会在用户的应用数据目录中保存索引。
@@ -246,7 +246,7 @@ git -C "/Volumes/备份盘/项目名" config --local --get receive.denyCurrentBr
 
 完整的里程碑、验收标准、数据模型演进与风险止损见 [docs/roadmap.md](docs/roadmap.md)。
 
-当前开发版已覆盖本地仓库和 GitHub 工作台。可以聚合 GitHub 的 Release、Issue、PR 和默认分支最新提交。系统通知和其他平台接入仍在规划中。
+v0.2.0 已覆盖本地仓库和 GitHub 工作台。可以聚合 GitHub 的 Release、Issue、PR 和默认分支最新提交。系统通知和其他平台接入仍在规划中。
 
 ## Agents & LLMs
 
