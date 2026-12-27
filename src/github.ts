@@ -7,9 +7,18 @@ export interface Account {
   checkedAt: number;
 }
 export interface Rate {
+  limit: number | null;
   remaining: number | null;
   resetAt: number | null;
   retryAt: number | null;
+  observedAt: number | null;
+}
+
+export function restBalance(rate: Rate, now: number) {
+  if (rate.retryAt != null && rate.retryAt > now) return "限流中";
+  if (rate.resetAt != null && rate.resetAt <= now) return "上次配额已过期";
+  if (rate.remaining == null) return null;
+  return rate.limit == null ? "剩余 " + rate.remaining : rate.remaining + " / " + rate.limit;
 }
 export interface Pin {
   name: string;

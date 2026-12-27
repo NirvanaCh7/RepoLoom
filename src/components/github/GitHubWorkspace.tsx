@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { catalog, emptyEntry, filterEntries, githubSlug } from "../../github";
-import type { Entry, Sort, Tab } from "../../github";
+import { catalog, emptyEntry, filterEntries, githubSlug, restBalance } from "../../github";
+import type { Entry, Rate, Sort, Tab } from "../../github";
 import { formatDate, hueFor, initials, timeAgo } from "../../utils";
 import { BrandMark } from "../BrandMark";
 import { Icon } from "../Icon";
@@ -28,6 +28,28 @@ const titles: Record<Tab, [string, IconName, string]> = {
   billing: ["用量与账单", "bill", "查看 GitHub Actions 与 Git LFS 用量和费用"],
 };
 const pageSize = 50;
+
+function RestQuota({ rate, guest }: { rate: Rate; guest: boolean }) {
+  const now = Date.now();
+  const balance = restBalance(rate, now);
+  if (!balance) return null;
+  const limited = !!rate.retryAt && rate.retryAt > now;
+  const until = limited ? rate.retryAt : rate.resetAt;
+  const scope = guest ? "匿名请求共享 IP 的配额" : "同一用户的 gh 和直连请求通常共享配额";
+  return (
+    <small
+      className={limited ? "gh-warning" : undefined}
+      title={
+        scope +
+        "。剩余次数 / 上限取自 GitHub 响应头，与 Actions 和 LFS 费用无关。上次读取 " +
+        formatDate(rate.observedAt)
+      }
+    >
+      {guest ? "匿名" : "账号"} REST {balance}
+      {until && until > now ? " · " + formatDate(until).slice(-5) + (limited ? " 可重试" : " 重置") : ""}
+    </small>
+  );
+}
 
 function Row({
   row,
@@ -242,12 +264,13 @@ export function GitHubWorkspace({ home, initialName, onBack }: Props) {
             <strong>{account ? "@" + account.login : "未连接账号"}</strong>
             {account && <span>{account.source}</span>}
           </div>
+          {account && <RestQuota rate={rate} guest={false} />}
+          <RestQuota rate={data.guestRate} guest={true} />
           {account ? (
             <>
-              <small title={"上次核验 " + formatDate(account.checkedAt)}>
-                {rate.remaining != null ? "API 剩余 " + rate.remaining + " 次" : "显示本机缓存"}
-                {rate.resetAt ? " · " + formatDate(rate.resetAt).slice(-5) + " 重置" : ""}
-              </small>
+              {!rate.observedAt && (
+                <small>显示本机缓存 · 上次连接 {formatDate(account.checkedAt)}</small>
+              )}
               <div className="gh-actions">
                 <button className="gh-text" onClick={() => void connect()} disabled={busy}>
                   重新连接

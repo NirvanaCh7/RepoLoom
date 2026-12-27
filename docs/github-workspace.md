@@ -25,6 +25,15 @@
 - 隐秘 Star 的标签和备注与 GitHub Star 相互独立。即使在 GitHub 上取消 Star，本机记录仍在。点击「联网查看详情」才会查询该仓库。
 - 只需要某次操作的权限时，可以单独设置相应凭据。认证失效时检查当前账号、环境变量、令牌的仓库范围和组织授权。限流时按界面提示等待，不需要反复刷新。
 
+### `gh` 和 API 配额
+
+RepoLoom 按需从 `gh` 读取登录凭据，再由 Rust 调用 GitHub REST API。同一用户的普通 `gh` 请求和直连请求通常[共享个人 REST 主限额](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)。匿名访问按 IP 计。GraphQL、搜索和 Git LFS 另有限流规则，详见[配额说明](github-api-rate-limits.md)。这些次数与 Actions 计费分钟或 LFS 存储量分开计算。
+
+- 侧栏分别显示账号和匿名 REST 的剩余次数、上限与重置时间，来自上一次请求的响应头。没有后台查询。其他工具可能同时用掉部分配额。
+- 仓库和 Star 列表每页最多 100 条。工作台始终向 GitHub 核对当前凭据对应的账号。账号核对和列表分页均支持 ETag。经认证的条件请求返回 [304](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate) 时不计入主配额，仍受次级限流约束。
+- 查询一页 Actions 记录，通常需要读取仓库、运行列表、缓存和产物，再为每次运行读取任务列表。已连接时还会核对账号。一次点击可能发出多个 API 请求。Git 克隆与推送本身使用 Git 传输，工作台的仓库检查等步骤另用 API。
+- 在终端可用 `gh api rate_limit` 查看各类配额。遇到限流时请等待重置或按提示时间重试。账单接口的 403 或 404 也可能是权限不足。
+
 ## 保存源码与私有推送
 
 ### 默认的 Git 克隆

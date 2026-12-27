@@ -7,9 +7,20 @@ import {
   githubSlug,
   netTotal,
   repositoryCosts,
+  restBalance,
   runnerDurations,
   usd,
 } from "../src/github.ts";
+
+test("REST balance uses observed limits without treating unknown or expired data as a fresh quota", () => {
+  const rate = { limit: 5000, remaining: 4982, resetAt: 300, retryAt: null, observedAt: 50 };
+  assert.equal(restBalance(rate, 100), "4982 / 5000");
+  assert.equal(restBalance({ ...rate, remaining: 0, limit: 60 }, 100), "0 / 60");
+  assert.equal(restBalance({ ...rate, remaining: null }, 100), null);
+  assert.equal(restBalance({ ...rate, limit: null }, 100), "剩余 4982");
+  assert.equal(restBalance({ ...rate, retryAt: 200 }, 100), "限流中");
+  assert.equal(restBalance(rate, 300), "上次配额已过期");
+});
 
 const snapshot = {
   pins: [{ name: "Demo/One", tags: "构建 工具", note: "本机备注", savedAt: 100 }],

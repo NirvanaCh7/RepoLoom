@@ -27,9 +27,11 @@ const MAX_BODY: u64 = 32 * 1024 * 1024;
 #[derive(Default, Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Rate {
+    pub limit: Option<i64>,
     pub remaining: Option<i64>,
     pub reset_at: Option<i64>,
     pub retry_at: Option<i64>,
+    pub observed_at: Option<i64>,
 }
 
 pub(super) struct Api<'a> {
@@ -251,6 +253,7 @@ impl<'a> Api<'a> {
                 .and_then(|v| v.parse::<i64>().ok())
                 .filter(|n| *n >= 0)
         };
+        let limit = number("x-ratelimit-limit");
         let remaining = number("x-ratelimit-remaining");
         let reset_at = number("x-ratelimit-reset").map(|n| n.saturating_mul(1000));
         let wait = number("retry-after");
@@ -272,9 +275,11 @@ impl<'a> Api<'a> {
         self.job.set_rate(
             self.credential.is_some(),
             Rate {
+                limit,
                 remaining,
                 reset_at,
                 retry_at,
+                observed_at: Some(now_ms()),
             },
         );
         if status.is_success()
@@ -301,9 +306,8 @@ impl<'a> Api<'a> {
             self.job.set_rate(
                 self.credential.is_some(),
                 Rate {
-                    remaining,
-                    reset_at,
                     retry_at: Some(now_ms() + 60000),
+                    ..self.job.rate(self.credential.is_some())
                 },
             );
         }
@@ -355,14 +359,36 @@ impl<'a> Api<'a> {
         Ok(self.request(Method::GET, path, None, None)?.body)
     }
     pub fn account(&self) -> Result<Account, String> {
-        let user = self.get("/user")?;
+        // Always revalidate with GitHub. A credential or account change must
+        // never authenticate from a timer or from a failed network request.
+        let identity = &self.job.service.identity;
+        let cached = identity
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone()
+            .filter(|(_, account)| account.source == self.source);
+        let response = self.request(
+            Method::GET,
+            "/user",
+            None,
+            cached.as_ref().map(|(tag, _)| tag.as_str()),
+        )?;
+        if response.status == 304 {
+            let (_, mut account) = cached.ok_or("账号校验缓存缺失，请重新连接")?;
+            account.checked_at = now_ms();
+            return Ok(account);
+        }
+        let user = response.body;
         let login = login(user["login"].as_str().ok_or("无法读取当前 GitHub 账号")?)?.to_owned();
-        Ok(Account {
+        let account = Account {
             id: positive_id(&user)?,
             login,
             source: self.source.into(),
             checked_at: now_ms(),
-        })
+        };
+        *identity.lock().map_err(|e| e.to_string())? =
+            response.etag.map(|tag| (tag, account.clone()));
+        Ok(account)
     }
     pub fn repo(&self, name: &str) -> Result<Repository, String> {
         let name = slug(name)?;

@@ -314,6 +314,48 @@ fn refresh_is_paginated_conditional_and_atomic_with_account_isolation() {
 }
 
 #[test]
+fn account_revalidates_with_github_and_tracks_authenticated_quota_separately() {
+    let service = Service::default();
+    let job = job(&service);
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let quota = "ETag: \"profile\"\r\nX-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4998\r\nX-RateLimit-Reset: 1950000000";
+    let current = || Reply::get("/user", json!({"login":"tester","id":7})).headers(quota);
+    let (api, server) = scripted(
+        &job,
+        vec![
+            current(),
+            Reply::get("/user", Value::Null)
+                .status(304)
+                .conditional("\"profile\"")
+                .headers(quota),
+            Reply::get("/user", Value::Null)
+                .status(401)
+                .conditional("\"profile\""),
+            Reply::get("/user", json!({"login":"another","id":8}))
+                .conditional("\"profile\"")
+                .headers("ETag: \"new\""),
+            current(),
+        ],
+    );
+    db.github_connect(&api.account().unwrap()).unwrap();
+    assert_eq!(api.account().unwrap().id, 7);
+    let view = snapshot(&job, &db).unwrap();
+    assert_eq!(view["rate"]["limit"], 5000);
+    assert_eq!(view["rate"]["remaining"], 4998);
+    assert_eq!(view["rate"]["resetAt"], 1950000000000_i64);
+    assert!(view["rate"]["observedAt"].is_number());
+    assert!(view["guestRate"]["remaining"].is_null());
+    assert!(api.account().unwrap_err().contains("401"));
+    assert_eq!(api.account().unwrap().id, 8);
+    service
+        .execute(&db, Some(7), Request::Disconnect, &|_| {})
+        .unwrap();
+    assert!(job.rate(true).remaining.is_none());
+    assert_eq!(api.account().unwrap().id, 7);
+    server.join().unwrap();
+}
+
+#[test]
 fn limits_and_network_failures_do_not_leak_response_bodies() {
     let service = Service::default();
     let job = job(&service);

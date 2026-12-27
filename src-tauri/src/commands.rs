@@ -112,6 +112,7 @@ pub fn list_roots(state: State<'_, AppState>) -> Result<Vec<Root>, String> {
 pub fn reset_data(state: State<'_, AppState>) -> Result<(), String> {
     let _edit = state.index_work.begin(IndexTask::Edit)?;
     let _github = state.github.begin()?;
+    state.github.clear_session()?;
     state.db.reset_all()
 }
 

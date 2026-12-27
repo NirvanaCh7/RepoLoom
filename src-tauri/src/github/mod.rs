@@ -136,6 +136,8 @@ pub struct Service {
     active: Mutex<Weak<AtomicBool>>,
     pending: Mutex<Option<archive::Pending>>,
     rates: Mutex<[Rate; 2]>,
+    // Only retain the validator and identity, never the token or raw profile.
+    identity: Mutex<Option<(String, Account)>>,
 }
 pub(crate) struct Job<'a> {
     service: &'a Service,
@@ -192,6 +194,13 @@ fn external(value: &str) -> Result<(), String> {
 }
 
 impl Service {
+    pub(crate) fn clear_session(&self) -> Result<(), String> {
+        *self.identity.lock().map_err(|e| e.to_string())? = None;
+        self.rates.lock().map_err(|e| e.to_string())?[1] = Rate::default();
+        *self.pending.lock().map_err(|e| e.to_string())? = None;
+        Ok(())
+    }
+
     pub(crate) fn begin(&self) -> Result<Arc<AtomicBool>, String> {
         let mut guard = self.active.lock().map_err(|e| e.to_string())?;
         if guard.upgrade().is_some() {
@@ -250,7 +259,10 @@ impl Service {
                 let account = cached_account(db, account_id)?;
                 return as_json(db.github_forget_copy(account.id, id)?);
             }
-            Disconnect => return as_json(db.github_disconnect()?),
+            Disconnect => {
+                db.github_disconnect()?;
+                return as_json(self.clear_session()?);
+            }
             LocalLfs => return as_json(usage::local_lfs(&job, db)?),
             OpenRun { name, id } => {
                 external(&format!(
