@@ -2,8 +2,9 @@ use super::*;
 use crate::{gitinfo::Probe, now_ms};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::tempdir;
 
 pub(super) fn job(service: &Service) -> Job<'_> {
@@ -75,29 +76,40 @@ impl Reply {
     }
 }
 
+// Git subprocesses can take longer than an HTTP timeout on a busy Windows
+// runner. Wait for the test to finish instead of timing the gap between calls.
+// Dropping the sender also releases the listener if the test unwinds.
+pub(super) struct ScriptedServer {
+    finish: mpsc::Sender<()>,
+    worker: thread::JoinHandle<Result<(), String>>,
+}
+
+impl ScriptedServer {
+    pub(super) fn join(self) -> Result<(), String> {
+        drop(self.finish);
+        self.worker.join().expect("loopback fixture failed")
+    }
+}
+
 // Listen only on loopback. Every request must match this exact sequence and
 // the synthetic credential. No native user credentials or live writes in tests.
-pub(super) fn scripted<'a>(
-    job: &'a Job<'a>,
-    items: Vec<Reply>,
-) -> (Api<'a>, thread::JoinHandle<()>) {
+pub(super) fn scripted<'a>(job: &'a Job<'a>, items: Vec<Reply>) -> (Api<'a>, ScriptedServer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let api = Api::fixture(job, format!("http://{}", listener.local_addr().unwrap()));
+    let (finish, done) = mpsc::channel();
     let worker = thread::spawn(move || {
         for response in items {
-            let deadline = Instant::now() + Duration::from_secs(12);
             let (mut stream, _) = loop {
                 match listener.accept() {
                     Ok(conn) => break conn,
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(
-                            Instant::now() < deadline,
-                            "expected {} {}",
-                            response.method,
-                            response.path
-                        );
-                        thread::sleep(Duration::from_millis(2));
+                        if !matches!(
+                            done.recv_timeout(Duration::from_millis(2)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            return Err(format!("expected {} {}", response.method, response.path));
+                        }
                     }
                     Err(e) => panic!("{e}"),
                 }
@@ -146,8 +158,17 @@ pub(super) fn scripted<'a>(
             .unwrap();
             stream.write_all(&response.body).unwrap();
         }
+        Ok(())
     });
-    (api, worker)
+    (api, ScriptedServer { finish, worker })
+}
+
+#[test]
+fn closing_script_reports_the_first_missing_request() {
+    let service = Service::default();
+    let job = job(&service);
+    let (_api, server) = scripted(&job, vec![Reply::get("/user", Value::Null)]);
+    assert_eq!(server.join().unwrap_err(), "expected GET /user");
 }
 
 #[test]
