@@ -8,7 +8,7 @@
 
 RepoLoom 是一个本地优先的 Git 仓库管理工具，使用 Tauri 2、React、TypeScript 和 SQLite。无需登录即可扫描和检索本地仓库、管理备份、运行轻量 Git 服务，以及在本机收藏 GitHub 仓库。
 
-开发版新增 [GitHub 工作台](docs/github-workspace.md)，支持隐秘 Star、完整克隆、ZIP 更新审查、独立私有副本、原生 fork 同步、GitHub Star、Actions 运行记录和用量账单。已发布的安装包可能还没有这些功能。
+开发版新增 [GitHub 工作台](docs/github-workspace.md)，支持隐秘 Star、完整克隆、ZIP 更新审查、独立私有副本、原生 fork 同步、GitHub Star、仓库和事项关注、与我相关的 Issue 和 PR、Actions 运行记录和用量账单。已发布的安装包可能还没有这些功能。
 
 ## 下载与安装
 
@@ -56,17 +56,19 @@ Windows 安装包与免安装版均未签名，SmartScreen 可能提示未知发
 | 目标 | 操作 |
 | --- | --- |
 | 仅自己收藏 | 「隐秘 Star」保存本机标签与备注，无需登录或联网。公开 Star 有单独的操作和确认。 |
+| 跟进更新 | 「关注动态」添加仓库、Issue 或 PR，选择感兴趣的动态和检查间隔。可静默、标记已读、查看本地副本，或从最新提交进入 ZIP 差异检查。 |
+| 查找个人事项 | 连接后在「与我相关」按创建、指派、提及、评论或待审查关系查找事项。默认手动查询，可选定时检查。 |
 | 保存一份源码 | 「隐秘 Fork」默认克隆到新目录。也可只下载 ZIP，按提交 SHA 检查更新，比较实际文件后另存新版，保留旧版。 |
 | 留一份私有云端副本 | 从克隆记录选择「推到私有仓库」。先在本机准备原始分支和标签，再创建独立私有仓库，关闭并核验 Actions 后推送。全程不创建 GitHub fork。 |
-| 管理 GitHub 仓库 | 用 `gh auth login -h github.com` 登录后点击「连接 GitHub」。刷新「我的仓库」和「GitHub Star」，从「Fork 同步」对比并同步已有 fork 的默认分支。 |
+| 管理 GitHub 仓库 | 用 `gh auth login -h github.com` 登录后点击「连接 GitHub」。刷新「我的仓库」和「GitHub Star」，按可见性、fork、归档、本地关联或关注状态筛选。从「Fork 同步」对比并同步已有 fork 的默认分支。 |
 | 核对用量 | 「用量与账单」优先查询个人或组织的 GitHub 账单，支持官方 CSV / JSON 报告。Actions 任务时长、当前缓存和产物、本地 LFS 对象分别展示。 |
 
-使用前请阅读[访问权限、ZIP 检查范围及常见错误](docs/github-workspace.md)。隐秘 Fork 不产生平台的 fork 关系。下载、克隆和推送仍会向 GitHub 发出网络请求。
+使用前请阅读[关注范围、访问权限、ZIP 审查及常见错误](docs/github-workspace.md)。隐秘 Fork 不产生平台的 fork 关系。下载、克隆和推送仍会向 GitHub 发出网络请求。
 
 ## 隐私与安全
 
-- **联网边界**　无遥测。打开工作台读取本机记录。连接账号、刷新、下载和同步等操作由用户触发。GitHub API 请求在 Rust 端执行，令牌不写入 SQLite。隐秘 Star 的标签与备注只保存在本机。
-- **数据位置**　macOS 上的数据库位于 `~/Library/Application Support/com.nirvanach7.repoloom/repoloom.db`，使用 SQLite WAL。数据库包含路径、收藏、账号元数据、私有仓库名及用量缓存，请妥善保管。「清空本地数据」会丢失隐秘收藏、克隆快照和 ZIP 版本关联，磁盘上的仓库、ZIP 和 GitHub 远端仍保留。
+- **联网边界**　无遥测。打开工作台读取本机记录。设置定时关注后，应用运行时会按间隔只读检查，退出后停止。其他联网操作由用户发起。关注和已读状态不会同步到 GitHub。GitHub API 请求在 Rust 端执行，令牌不写入 SQLite。隐秘 Star 的标签与备注只保存在本机。
+- **数据位置**　macOS 上的数据库位于 `~/Library/Application Support/com.nirvanach7.repoloom/repoloom.db`，使用 SQLite WAL。数据库包含路径、收藏、账号元数据、私有仓库名、关注动态及用量缓存，请妥善保管。「清空本地数据」会丢失隐秘收藏、关注设置、已读状态、克隆快照和 ZIP 版本关联，磁盘上的仓库、ZIP 和 GitHub 远端仍保留。
 - **最小权限**：Tauri 能力只开放 `dialog` 与核心 API；生产 CSP 限制脚本为 `'self'`，不加载远程代码。
 - **Git 服务边界**　`git://` 没有认证。服务默认只监听 `127.0.0.1` 且只读。非回环地址会向同一网络开放共享的裸仓库，开启写权限还允许推送或改写。两项操作都会要求确认。
 - **删除操作**：删除 `.git` 或整个目录前会二次确认，并校验目标位于监控目录内。
@@ -86,7 +88,7 @@ pnpm tauri dev      # 开发；改 Rust 会重启窗口，先停 dev
 常用命令：
 
 ```bash
-pnpm test           # 图标缓存、备份请求、GitHub 关联、用量和 runner 统计
+pnpm test           # 图标缓存、备份请求、GitHub 关联、关注筛选、用量和 runner 统计
 pnpm build          # tsc + vite build
 pnpm tauri build    # 只产出 .app（bundle.targets = ["app"]）
 pnpm build:dmg      # macOS universal .app + 带首次打开脚本的 dmg
@@ -142,7 +144,8 @@ src/                     React 前端
   api.ts                 invoke / event 封装
   backup.ts              备份请求、目标类型与确认提示
   github.ts              工作台类型、搜索、仓库关联与用量统计
-  components/github/     收藏、源码管理、差异审查、Actions 和账单
+  activity.ts            关注目标解析、未读筛选和本地源码匹配
+  components/github/     关注动态、收藏、源码管理、差异审查、Actions 和账单
   theme.ts               主题解析与应用
   repoIcons.ts           图标缓存、请求复用与并发限制
   components/            Sidebar、Toolbar、RepoTable、RepoDetailPanel、DoctorPanel、Icon
@@ -154,8 +157,10 @@ src-tauri/src/
   db.rs                  SQLite 迁移、分页检索、扫描事务与统计
   schema/v0.sql          v0.1.0 表结构，供初始化和升级测试使用
   schema/v2.sql          GitHub 工作台表结构
+  schema/v3.sql          关注目标、动态和来源关系
   github/                GitHub API、凭据、Git 传输、ZIP 比对、用量和模拟测试
   db/github.rs           工作台的本机数据和账号缓存
+  db/activity.rs         更新检查、来源去重和已读状态
   repoicon.rs            仓库图标检测与 128px PNG 转换
   backup.rs              备份远端、原子推送、源关系核对和克隆恢复
   backup/target.rs       目标路径检查、工作区保护与裸仓库转换
@@ -206,7 +211,7 @@ git -C "/Volumes/备份盘/项目名" config --local --get receive.denyCurrentBr
 
 ### 数据表
 
-首次打开旧索引时，RepoLoom 在同一事务中顺序执行迁移。版本 1 补齐体积字段并建立最近活跃排序索引，版本 2 增加 GitHub 工作台数据表。迁移失败会回滚，遇到更高版本时会停止打开。
+首次打开旧索引时，RepoLoom 在同一事务中顺序执行迁移。版本 1 补齐体积字段并建立最近活跃排序索引，版本 2 增加 GitHub 工作台数据表，版本 3 增加本机关注和动态。迁移失败会回滚，遇到更高版本时会停止打开。
 
 | 表 | 用途 |
 | --- | --- |
@@ -220,6 +225,8 @@ git -C "/Volumes/备份盘/项目名" config --local --get receive.denyCurrentBr
 | `github_cache` | 按账号保存的仓库、Star 和用量缓存，以及独立的本地导入报告 |
 | `github_clones`、`github_copies` | 克隆时的分支和标签、独立私有目标及最近同步状态 |
 | `github_archives` | ZIP 路径、提交 SHA、文件摘要及最近检查结果 |
+| `github_watches` | 本机关注、身份核对、检查间隔、条件请求和错误记录 |
+| `github_items`、`github_watch_items` | 最近动态、变化摘要、已读状态及多个来源的关联 |
 
 ## 图标
 
@@ -238,7 +245,7 @@ git -C "/Volumes/备份盘/项目名" config --local --get receive.denyCurrentBr
 
 完整的里程碑、验收标准、数据模型演进与风险止损见 [docs/roadmap.md](docs/roadmap.md)。
 
-当前开发版已覆盖本地仓库和 GitHub 工作台。Release、Issue、PR 动态聚合和其他平台接入仍在规划中。
+当前开发版已覆盖本地仓库和 GitHub 工作台。可以聚合 GitHub 的 Release、Issue、PR 和默认分支最新提交。系统通知和其他平台接入仍在规划中。
 
 ## Agents & LLMs
 
