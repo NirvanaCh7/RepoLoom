@@ -9,11 +9,24 @@ import { formatNotes, releaseNotes } from "../scripts/release-notes.mjs";
 test("release notes include direct commits since the previous tag and keep installation guidance", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "repoloom notes "));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args) => execFileSync("git", [
-    "-c", "user.name=RepoLoom", "-c", "user.email=test@example.invalid",
-    "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.hooksPath=disabled",
-    ...args,
-  ], { cwd, encoding: "utf8" });
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=RepoLoom",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "tag.gpgSign=false",
+        "-c",
+        "core.hooksPath=disabled",
+        ...args,
+      ],
+      { cwd, encoding: "utf8" },
+    );
   git("init", "-q");
   const commit = (title) => git("commit", "--allow-empty", "-qm", title);
   commit("initial version");
@@ -35,7 +48,9 @@ test("release notes include direct commits since the previous tag and keep insta
 });
 
 test("subjects render as bounded literal text and PR-only histories have no empty groups", () => {
-  const text = formatNotes([{ hash: "1234abc", subject: "chore: `\n## Title\u202e " + "字".repeat(500) }]);
+  const text = formatNotes([
+    { hash: "1234abc", subject: "chore: `\n## Title\u202e " + "字".repeat(500) },
+  ]);
   assert.doesNotMatch(text, /\n## Title|\u202e|字{151}/);
   assert.match(text, /…` \(`1234abc`\)/);
   assert.doesNotMatch(formatNotes([]), /近期提交/);

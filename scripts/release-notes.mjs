@@ -21,7 +21,10 @@ export function formatNotes(commits) {
   // GitHub lists merged PRs separately. Keep commit subjects inert in Markdown.
   for (const { hash, subject } of commits) {
     if (!/^[0-9a-f]{7,64}$/.test(hash) || /\(#\d+\)\s*$/.test(subject)) continue;
-    const safe = subject.replace(/[\p{Cc}\p{Cf}]/gu, " ").replaceAll("`", "'").trim();
+    const safe = subject
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .replaceAll("`", "'")
+      .trim();
     if (!safe) continue;
     const match = safe.match(/^([a-z]+)(\([^)]*\))?!?:\s*(.+)$/i);
     const type = match?.[1] ?? "";
@@ -42,15 +45,28 @@ export function releaseNotes(cwd = process.cwd()) {
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trimEnd();
   const parent = git("rev-list", "--first-parent", "-2", "HEAD").split("\n")[1];
   // --always falls back to an abbreviated SHA on the first release.
-  const previous = parent && git("describe", "--tags", "--abbrev=0", "--first-parent",
-    "--match", "v[0-9]*.[0-9]*.[0-9]*", "--always", parent);
+  const previous =
+    parent &&
+    git(
+      "describe",
+      "--tags",
+      "--abbrev=0",
+      "--first-parent",
+      "--match",
+      "v[0-9]*.[0-9]*.[0-9]*",
+      "--always",
+      parent,
+    );
   const range = /^v\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$/.test(previous)
-    ? `refs/tags/${previous}..HEAD` : "HEAD";
+    ? `refs/tags/${previous}..HEAD`
+    : "HEAD";
   const lines = git("log", "--no-merges", "--first-parent", "-30", "--format=%h%x09%s", range, "--");
-  return formatNotes(lines.split("\n").map((line) => {
-    const [hash, ...text] = line.split("\t");
-    return { hash, subject: text.join(" ") };
-  }));
+  return formatNotes(
+    lines.split("\n").map((line) => {
+      const [hash, ...text] = line.split("\t");
+      return { hash, subject: text.join(" ") };
+    }),
+  );
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {

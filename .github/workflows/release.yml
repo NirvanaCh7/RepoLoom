@@ -17,24 +17,16 @@ env:
   PNPM_VERSION: "12.31.0"
 
 jobs:
-  ci:
-    name: CI gate
-    uses: ./.github/workflows/ci.yml
-
-  prepare:
-    permissions:
-      contents: write
-    name: Verify version and create draft release
-    needs: ci
+  verify:
+    name: Verify tag before running platform jobs
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Verify tag matches app version
         shell: bash
@@ -63,6 +55,26 @@ jobs:
           check_version "src-tauri/Cargo.toml" "${CARGO_VERSION}"
 
           echo "Version ${TAG_VERSION} is consistent across package.json, tauri.conf.json and Cargo.toml"
+
+  ci:
+    name: CI gate
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
+    permissions:
+      contents: write
+    name: Create draft release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Summarize first-parent commits
         run: node scripts/release-notes.mjs > release-notes.md
