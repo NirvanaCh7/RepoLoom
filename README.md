@@ -74,7 +74,7 @@ pnpm tauri dev      # 开发；改 Rust 会重启窗口，先停 dev
 常用命令：
 
 ```bash
-pnpm test           # 图标缓存、备份请求、GitHub 关联、关注筛选、用量和 runner 统计
+pnpm test           # 图标缓存、备份、GitHub、用量、发布说明和构建路径检查
 pnpm build          # tsc + vite build
 pnpm notices:check  # 核对离线许可与锁文件
 pnpm release:notes  # 本地预览提交摘要，不创建 Release
@@ -89,6 +89,8 @@ Windows 打包需在 Windows 上执行：
 ```bash
 pnpm build:windows  # NSIS x64 安装包
 ```
+
+Windows 打包和 macOS 制作 DMG 时会检查未压缩的主程序。若仍含本机用户目录，脚本会报错并停止。请勿分发已经生成的未通过检查的文件。构建时的路径映射只在当前进程及其子进程中生效。
 
 后端检查：
 

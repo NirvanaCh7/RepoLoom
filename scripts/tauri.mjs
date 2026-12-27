@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { homePaths, msvcFlags } from "./build-paths.mjs";
 
 // Dependency panic locations can embed the builder's home directory even
 // after stripping the binary. Keep source paths usable in debug sessions.
@@ -20,6 +21,9 @@ if (process.argv[2] === "build" && !process.argv.includes("--debug")) {
     }
   }
   process.env.CARGO_ENCODED_RUSTFLAGS = flags.filter(Boolean).join(separator);
+  if (process.platform === "win32" && !process.argv.some((arg) => arg.includes("-windows-gnu"))) {
+    process.env._CL_ = msvcFlags(process.env._CL_, homePaths());
+  }
 }
 
 await import("@tauri-apps/cli/tauri.js");

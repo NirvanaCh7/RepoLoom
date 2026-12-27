@@ -35,6 +35,7 @@ if [[ "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plis
   echo "The app version does not match $VERSION." >&2
   exit 1
 fi
+node "$ROOT/scripts/build-paths.mjs" "$APP/Contents/MacOS/repoloom"
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/repoloom-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
