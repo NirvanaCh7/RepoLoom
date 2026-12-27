@@ -158,6 +158,8 @@ pub struct AppInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupRepo {
+    #[serde(skip)]
+    pub head_sha: Option<String>,
     pub id: i64,
     pub name: String,
     pub path: String,
@@ -177,7 +179,22 @@ pub struct BackupSource {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalRelation {
+    pub repo_id: i64,
+    pub name: String,
+    pub path: String,
+    pub remote: Option<String>,
+    pub verified: bool,
+    pub bound: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceRepo {
+    pub relative_path: String,
+    pub head: Option<String>,
+    pub relations: Vec<LocalRelation>,
+    pub saved: Option<crate::backup::manifest::Entry>,
     pub name: String,
     pub path: String,
     pub bare: bool,
@@ -190,6 +207,8 @@ pub struct SourceRepo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupSourceReport {
+    pub manifest: crate::backup::manifest::Status,
+    pub incomplete: usize,
     pub source: BackupSource,
     pub repos: Vec<SourceRepo>,
     pub matched: i64,

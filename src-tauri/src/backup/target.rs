@@ -54,9 +54,9 @@ pub(super) fn destination(
     kind: BackupTargetKind,
 ) -> BackupResultOf<PathBuf> {
     let root = fs::canonicalize(&source.path)
-        .map_err(|_| conflict("备份源不可用，请检查目录或挂载状态"))?;
+        .map_err(|_| conflict("备份位置不可用，请检查目录或挂载状态"))?;
     if !root.is_dir() {
-        return Err(conflict("备份源不是可用目录"));
+        return Err(conflict("备份位置不是可用目录"));
     }
     let origin = fs::canonicalize(&repo.path).map_err(|_| conflict("源仓库不可用"))?;
     let root_is_repo = is_worktree(&root) || is_bare(&root);
@@ -75,16 +75,16 @@ pub(super) fn destination(
 
     if !target.starts_with(&root) || (target == root && !root_is_repo) {
         return Err(conflict(
-            "同名远端或目标路径在所选备份源之外，请更换远端名称或备份源",
+            "同名远端或目标路径在所选备份位置之外，请更换远端名称或备份位置",
         ));
     }
     if root_is_repo && (target != root || !single) {
         return Err(conflict(
-            "备份源本身是 Git 仓库，请只选择一个仓库，或改选上级目录",
+            "备份位置本身是 Git 仓库，请只选择一个仓库，或改选上级目录",
         ));
     }
     if target == root && kind == BackupTargetKind::Bare && is_worktree(&target) {
-        return Err(conflict("备份源本身是非裸仓库，请选择带工作区模式"));
+        return Err(conflict("备份位置本身是非裸仓库，请选择带工作区模式"));
     }
     if target.starts_with(&origin) || origin.starts_with(&target) {
         return Err(conflict("源仓库与备份目标相同或相互嵌套，已跳过"));
@@ -95,8 +95,11 @@ pub(super) fn destination(
     Ok(target)
 }
 
-fn local_config(dir: &Path, key: &str) -> Result<Option<String>, String> {
-    let out = git(&["config", "--local", "--get", key], Some(dir))?;
+pub(super) fn local_config(dir: &Path, key: &str) -> Result<Option<String>, String> {
+    let out = git(
+        &["config", "--local", "--no-includes", "--get", key],
+        Some(dir),
+    )?;
     match out.status.code() {
         Some(0) => Ok(Some(
             String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
@@ -106,12 +109,70 @@ fn local_config(dir: &Path, key: &str) -> Result<Option<String>, String> {
     }
 }
 
+const OWNER: &str = "repoloom.sourceRepo";
+const ID: &str = "repoloom.repositoryId";
+
+/// The destination may be copied to another computer. Keep private source paths
+/// out of new backups, and continue to recognize legacy path markers locally.
 fn mark(target: &Path, origin: &Path) -> Result<(), String> {
-    let path = canonical(origin);
+    let id = match local_config(origin, ID)? {
+        None => {
+            let value = uuid::Uuid::new_v4().to_string();
+            git_out(&["config", "--local", ID, &value], Some(origin))?;
+            value
+        }
+        Some(value) if uuid::Uuid::parse_str(&value).is_ok() => value,
+        Some(_) => return Err("本地仓库标识格式无效，请检查 repoloom.repositoryId".into()),
+    };
     git_out(
-        &["config", "--local", "repoloom.sourceRepo", &git_path(&path)],
+        &["config", "--local", OWNER, &format!("v2:{id}")],
         Some(target),
     )?;
+    Ok(())
+}
+
+fn binding(dest: &Path, owner: &str) -> String {
+    super::manifest::digest(format!("{}\0{owner}", git_path(dest)).as_bytes())
+}
+
+fn recognizes(origin: &Path, remote: &str, dest: &Path, owner: &str) -> Result<bool, String> {
+    if let Some(id) = owner.strip_prefix("v2:") {
+        if uuid::Uuid::parse_str(id).is_ok() && local_config(origin, ID)?.as_deref() == Some(id) {
+            return Ok(true);
+        }
+    } else if git_path(&canonical(origin)) == owner {
+        return Ok(true);
+    }
+    Ok(
+        local_config(origin, &format!("remote.{remote}.repoloomTarget"))?
+            .is_some_and(|value| value == binding(dest, owner)),
+    )
+}
+
+pub(super) fn bound(origin: &Path, remote: &str, dest: &Path) -> Result<bool, String> {
+    match local_config(dest, OWNER)? {
+        Some(owner) => recognizes(origin, remote, dest, &owner),
+        // An unmanaged target will still require the existing adoption prompt on push.
+        None => Ok(true),
+    }
+}
+
+/// Only an explicit local link or restore can authorize another checkout.
+/// Bind that remote to this path and marker, without changing the shared copy.
+pub(super) fn bind(origin: &Path, remote: &str, dest: &Path) -> Result<(), String> {
+    if let Some(owner) = local_config(dest, OWNER)?
+        && !recognizes(origin, remote, dest, &owner)?
+    {
+        git_out(
+            &[
+                "config",
+                "--local",
+                &format!("remote.{remote}.repoloomTarget"),
+                &binding(dest, &owner),
+            ],
+            Some(origin),
+        )?;
+    }
     Ok(())
 }
 
@@ -123,7 +184,7 @@ fn checkout_enabled(target: &Path) -> Result<bool, String> {
     Ok(receive_setting(target)?.is_some_and(|policy| policy.eq_ignore_ascii_case(UPDATE_INSTEAD)))
 }
 
-fn enable_checkout(target: &Path) -> Result<(), String> {
+pub(super) fn enable_checkout(target: &Path) -> Result<(), String> {
     git_out(
         &["config", "--local", RECEIVE_KEY, UPDATE_INSTEAD],
         Some(target),
@@ -388,13 +449,11 @@ pub(super) fn prepare(
         return Err(conflict("目标非空且不是可识别的 Git 仓库，已跳过"));
     };
 
-    let owner = local_config(target, "repoloom.sourceRepo")?;
-    if let Some(path) = &owner
-        && canonical(Path::new(path)) != canonical(origin)
+    let owner = local_config(target, OWNER)?;
+    if let Some(marker) = &owner
+        && !recognizes(origin, &options.remote_name, target, marker)?
     {
-        return Err(conflict(format!(
-            "备份目标属于另一个仓库，已跳过（{path}）"
-        )));
+        return Err(conflict("备份目标属于另一个仓库，请先在备份位置核对并关联"));
     }
     if !bare && kind == BackupTargetKind::Bare {
         if !options.convert_non_bare {
@@ -470,7 +529,8 @@ fn convert_to_bare(target: &Path, origin: &Path, plan: &BranchPlan) -> BackupRes
     let clone = git_out(
         &[
             "clone",
-            "--bare",
+            "--mirror",
+            "--no-local",
             "--origin",
             "repoloom-staging",
             "--",

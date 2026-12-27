@@ -1,5 +1,7 @@
 //! The complete backup flow, using only temporary repositories and local paths.
 mod common;
+#[path = "backup/location.rs"]
+mod location;
 
 use std::fs;
 use std::path::{Path, PathBuf};

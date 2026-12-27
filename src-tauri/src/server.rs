@@ -100,7 +100,7 @@ pub fn start(
 ) -> Result<ServerRuntime, String> {
     let source_path = Path::new(&source.path);
     if !source_path.is_dir() {
-        return Err("备份源目录不存在".into());
+        return Err("备份目录不存在".into());
     }
     if port == 0 {
         return Err("端口无效".into());
@@ -127,12 +127,12 @@ pub fn start(
         .filter_map(|(_, path, bare)| bare.then_some(path))
         .collect();
     if exports.is_empty() {
-        return Err("此备份源没有可共享的 bare 仓库，带工作区的仓库仅用于本地备份".into());
+        return Err("此备份位置没有可共享的 bare 仓库，带工作区的仓库仅用于本地备份".into());
     }
     let base = if exports[0] == source_path {
         source_path
             .parent()
-            .ok_or_else(|| "备份源路径无效".to_string())?
+            .ok_or_else(|| "备份位置路径无效".to_string())?
     } else {
         source_path
     };

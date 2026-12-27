@@ -1,18 +1,22 @@
 //! Local backup remotes with either bare storage or a checked-out worktree.
 
+mod catalog;
+mod convert;
+pub use convert::{Convert, Converted, convert_repository};
+pub mod manifest;
+mod restore;
 mod target;
 
-use std::collections::HashMap;
+pub use catalog::{Link, link_repository, source_report};
+pub use restore::{Restore, clone_from_source, restore_repository};
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db::Db;
 use crate::gitinfo::{self, git_path};
-use crate::models::{
-    BackupRepo, BackupReport, BackupResult, BackupSource, BackupSourceReport, BackupTargetKind,
-    SourceRepo,
-};
+use crate::models::{BackupRepo, BackupReport, BackupResult, BackupSource, BackupTargetKind};
 use crate::tools;
 use crate::tools::backup_check::{self, RECEIVER, Support};
 
@@ -33,6 +37,7 @@ fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String
     let mut cmd = tools::command(bin);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")
@@ -66,6 +71,27 @@ fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Install a staged directory only if the reviewed destination is still vacant.
+fn install_dir(staging: &Path, dest: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(format!("目标已存在，{}", dest.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let path = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| "路径无效");
+        let (from, to) = (path(staging)?, path(dest)?);
+        // SAFETY: both NUL-terminated paths remain alive for the call.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+            return Err(format!("安装目录失败，{}", std::io::Error::last_os_error()));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    fs::rename(staging, dest).map_err(|e| format!("安装目录失败，{e}"))?;
+    Ok(())
+}
+
 fn is_bare(path: &Path) -> bool {
     // Most directories are not repositories. Avoid launching Git in each one.
     path.join("HEAD").is_file()
@@ -80,65 +106,74 @@ fn is_worktree(path: &Path) -> bool {
 
 /// Both kinds of remote are listed. Only bare repositories are exported by the server.
 pub fn find_source_repos(root: &Path, max_depth: usize) -> Vec<(String, PathBuf, bool)> {
-    fn name_of(path: &Path) -> String {
-        path.file_name()
-            .map(|n| n.to_string_lossy().trim_end_matches(".git").to_string())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned())
-    }
+    discover_source(root, max_depth).0
+}
 
+type Repositories = Vec<(String, PathBuf, bool)>;
+
+fn discover_source(root: &Path, max_depth: usize) -> (Repositories, usize) {
     let mut found = Vec::new();
-    if !root.is_dir() {
-        return found;
-    }
-    let bare = is_bare(root);
-    if bare || is_worktree(root) {
-        found.push((name_of(root), root.to_path_buf(), bare));
-        return found;
-    }
-
+    let mut incomplete = 0;
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
+        let worktree = is_worktree(&dir);
+        let bare = !worktree && is_bare(&dir);
+        if bare || worktree {
+            let name = dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .trim_end_matches(".git")
+                .to_string();
+            found.push((name, dir, bare));
+            continue;
+        }
+        // A placeholder with missing metadata may be an incompletely synced bare repo.
+        if dir.join("HEAD").is_file() && (dir.join("objects").exists() || dir.join("refs").exists())
+        {
+            incomplete += 1;
+            continue;
+        }
         if depth >= max_depth {
             continue;
         }
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => continue,
+        let Ok(entries) = fs::read_dir(dir) else {
+            incomplete += 1;
+            continue;
         };
-        let mut children = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete += 1;
                 continue;
             };
-            if file_type.is_symlink() || !file_type.is_dir() {
+            let Ok(kind) = entry.file_type() else {
+                incomplete += 1;
+                continue;
+            };
+            if !kind.is_dir() || kind.is_symlink() {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || PRUNE.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
-                continue;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with('.') && !PRUNE.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
+                stack.push((entry.path(), depth + 1));
             }
-            let bare = is_bare(&path);
-            if bare || is_worktree(&path) {
-                found.push((name_of(&path), path, bare));
-            } else {
-                children.push(path);
-            }
-        }
-        children.sort();
-        for child in children.into_iter().rev() {
-            stack.push((child, depth + 1));
         }
     }
     found.sort_by(|a, b| a.1.cmp(&b.1));
-    found
+    (found, incomplete)
 }
 
 fn source_repository(source: &BackupSource, repo: &Path) -> Result<(PathBuf, bool), String> {
-    let root = fs::canonicalize(&source.path).map_err(|_| "备份源不可用".to_string())?;
+    let root = fs::canonicalize(&source.path).map_err(|_| "备份位置不可用".to_string())?;
     let from = fs::canonicalize(repo).map_err(|_| "源仓库不存在".to_string())?;
-    if !from.starts_with(&root) || from.components().any(|c| c.as_os_str() == ".git") {
-        return Err("只能选择当前备份源内的仓库".into());
+    if !from.starts_with(&root)
+        || from.components().any(|c| {
+            c.as_os_str()
+                .eq_ignore_ascii_case(std::ffi::OsStr::new(".git"))
+        })
+    {
+        return Err("只能选择当前备份位置内的仓库".into());
     }
     let bare = is_bare(&from);
     if !bare && (!is_worktree(&from) || target::check_worktree(&from).is_err()) {
@@ -156,98 +191,30 @@ pub fn receive_setting(source: &BackupSource, repo: &Path) -> Result<Option<Stri
     target::receive_setting(&path)
 }
 
-/// Clone committed history from either kind of backup into a fresh directory.
-/// Use Git's transport so the restored checkout has independent object files.
-pub fn clone_from_source(
-    source: &BackupSource,
-    repo: &Path,
-    parent: &Path,
-) -> Result<String, String> {
-    let (from, _) = source_repository(source, repo)?;
-    let folder = fs::canonicalize(parent).map_err(|_| "目标目录不存在".to_string())?;
-    if !folder.is_dir() || folder.starts_with(&from) {
-        return Err("请在源仓库外选择目标目录".into());
+pub(crate) fn validate_remote_name(trimmed: &str) -> Result<&str, String> {
+    if trimmed.is_empty() {
+        return Err("远端名称不能为空".into());
     }
-    let name = from.file_name().and_then(|n| n.to_str()).unwrap_or("repo");
-    let to = folder.join(name.strip_suffix(".git").unwrap_or(name));
-    if fs::symlink_metadata(&to).is_ok() {
-        return Err(format!("目标已存在，{}", to.display()));
+    if trimmed.len() > 128
+        || trimmed.starts_with(['-', '.'])
+        || trimmed.ends_with(['.', '/'])
+        || trimmed.contains("..")
+        || trimmed.ends_with(".lock")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err("请使用有效的 Git 远端名称，例如 backup 或 backup-files".into());
     }
-    git_out(
-        &[
-            "clone",
-            "--no-local",
-            "--",
-            &git_path(&from),
-            &git_path(&to),
-        ],
-        None,
-    )?;
-    Ok(to.to_string_lossy().into_owned())
+    Ok(trimmed)
 }
 
-pub fn source_report(db: &Db, source: &BackupSource) -> Result<BackupSourceReport, String> {
-    let found = find_source_repos(Path::new(&source.path), 3);
-    let repos = db.list_backup_repos()?;
-
-    let mut targets: HashMap<PathBuf, usize> = HashMap::new();
-    for (idx, (_, path, _bare)) in found.iter().enumerate() {
-        targets.insert(canonical(path), idx);
-    }
-
-    let mut matched_repo = vec![None; found.len()];
-    let mut monitored_without_source = 0i64;
-
-    for repo in &repos {
-        let Some((gitdir, _)) = gitinfo::resolve_git_dir(Path::new(&repo.path)) else {
-            monitored_without_source += 1;
-            continue;
-        };
-        let remotes = gitinfo::parse_remotes(&gitdir);
-        let mut has_source = false;
-        for (_name, url) in &remotes {
-            let Some(local) = gitinfo::local_path_from_url(url) else {
-                continue;
-            };
-            let local = canonical(&Path::new(&repo.path).join(local));
-            if let Some(idx) = targets.get(&local) {
-                has_source = true;
-                matched_repo[*idx] = Some(repo);
-            }
-        }
-        if !has_source {
-            monitored_without_source += 1;
+impl BackupError {
+    fn message(self) -> String {
+        match self {
+            Self::Conflict(s) | Self::Failed(s) => s,
         }
     }
-
-    let mut rows = Vec::with_capacity(found.len());
-    let mut matched = 0i64;
-    for (idx, (name, path, bare)) in found.into_iter().enumerate() {
-        let repo = matched_repo[idx];
-        if repo.is_some() {
-            matched += 1;
-        }
-        rows.push(SourceRepo {
-            name,
-            path: path.to_string_lossy().into_owned(),
-            bare,
-            branch: gitinfo::resolve_git_dir(&path).and_then(|(dir, _)| gitinfo::read_head(&dir).0),
-            matched_repo_id: repo.map(|r| r.id),
-            matched_repo_name: repo.map(|r| r.name.clone()),
-            matched_repo_path: repo.map(|r| r.path.clone()),
-        });
-    }
-    let unmatched = rows.len() as i64 - matched;
-    Ok(BackupSourceReport {
-        source: BackupSource {
-            repo_count: rows.len() as i64,
-            ..source.clone()
-        },
-        repos: rows,
-        matched,
-        unmatched,
-        monitored_without_source,
-    })
 }
 
 fn sanitize_name(value: &str) -> String {

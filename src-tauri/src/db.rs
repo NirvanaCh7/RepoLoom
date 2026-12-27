@@ -292,12 +292,13 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, path, branch, size_bytes FROM repos
+                "SELECT id, name, path, branch, size_bytes, head_sha FROM repos
              WHERE status = 'active' ORDER BY name COLLATE NOCASE, id",
             )
             .map_err(|e| e.to_string())?;
         stmt.query_map([], |row| {
             Ok(BackupRepo {
+                head_sha: row.get(5)?,
                 id: row.get(0)?,
                 name: row.get(1)?,
                 path: row.get(2)?,

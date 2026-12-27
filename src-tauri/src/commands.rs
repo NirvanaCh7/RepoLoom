@@ -197,19 +197,20 @@ pub fn add_backup_source(
     name: String,
     path: String,
 ) -> Result<BackupSource, String> {
+    let _job = state.index_work.begin(IndexTask::Edit)?;
     let original = Path::new(&path);
     if !original.is_dir() {
         return Err("备份目录不存在或不是文件夹".into());
     }
     let canonical = fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
-    tools::check_writable(&canonical).map_err(|e| format!("无法验证备份目录可写性: {e}"))?;
+    fs::read_dir(&canonical).map_err(|e| format!("无法读取备份目录，{e}"))?;
 
     let trimmed = name.trim();
     let name = if trimmed.is_empty() {
         canonical
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "备份源".into())
+            .unwrap_or_else(|| "备份位置".into())
     } else {
         trimmed.to_string()
     };
@@ -220,6 +221,7 @@ pub fn add_backup_source(
 
 #[tauri::command]
 pub fn remove_backup_source(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let _job = state.index_work.begin(IndexTask::Edit)?;
     state.db.remove_backup_source(id)
 }
 
@@ -232,11 +234,11 @@ pub async fn backup_source_report(
     tauri::async_runtime::spawn_blocking(move || {
         let source = db
             .get_backup_source(id)?
-            .ok_or_else(|| "备份源不存在".to_string())?;
+            .ok_or_else(|| "备份位置不存在".to_string())?;
         backup::source_report(&db, &source)
     })
     .await
-    .map_err(|e| format!("读取备份源异常: {e}"))?
+    .map_err(|e| format!("读取备份位置异常: {e}"))?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,26 +256,16 @@ pub async fn apply_backup(
     convert_non_bare: bool,
     adopt_existing: bool,
 ) -> Result<BackupReport, String> {
-    let trimmed = remote_name.trim();
-    if trimmed.is_empty() {
-        return Err("远端名称不能为空".into());
-    }
-    if trimmed.starts_with(['-', '.'])
-        || trimmed.ends_with(['.', '/'])
-        || trimmed.contains("..")
-        || trimmed.ends_with(".lock")
-        || !trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    {
-        return Err("请使用有效的 Git 远端名称，例如 backup 或 backup-files".into());
-    }
+    let trimmed = backup::validate_remote_name(remote_name.trim())?;
     if !matches!(push_mode.as_str(), "all" | "current" | "none") {
         return Err("未知的推送模式".into());
     }
 
     let cancel = Arc::new(AtomicBool::new(false));
     let job = state.index_work.begin(IndexTask::Backup(cancel.clone()))?;
+    if convert_non_bare {
+        check_conversion_idle(&state)?;
+    }
     let db = state.db.clone();
     let options = BackupOptions {
         remote_name: trimmed.to_string(),
@@ -289,7 +281,7 @@ pub async fn apply_backup(
         let _job = job;
         let source = db
             .get_backup_source(source_id)?
-            .ok_or_else(|| "备份源不存在".to_string())?;
+            .ok_or_else(|| "备份位置不存在".to_string())?;
         let mut repos = db.list_backup_repos()?;
         if let Some(ids) = repo_ids {
             let selected: HashSet<_> = ids.into_iter().collect();
@@ -343,11 +335,12 @@ pub fn start_git_server(
     let source = state
         .db
         .get_backup_source(source_id)?
-        .ok_or_else(|| "备份源不存在".to_string())?;
+        .ok_or_else(|| "备份位置不存在".to_string())?;
     let mut guard = state.server.lock().map_err(|e| e.to_string())?;
     if guard.is_some() {
         return Err("已有 Git 服务在运行，请先停止".into());
     }
+    let _job = state.index_work.begin(IndexTask::Edit)?;
     let runtime = server::start(&source, &name, &bind, port, allow_write)?;
     let status = runtime.status.clone();
     *guard = Some(runtime);
@@ -386,7 +379,7 @@ pub async fn backup_receive_setting(
     let source = state
         .db
         .get_backup_source(source_id)?
-        .ok_or_else(|| "备份源不存在".to_string())?;
+        .ok_or_else(|| "备份位置不存在".to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         backup::receive_setting(&source, Path::new(&repo_path))
     })
@@ -394,22 +387,98 @@ pub async fn backup_receive_setting(
     .map_err(|e| format!("读取接收设置失败，{e}"))?
 }
 
+fn check_conversion_idle(state: &AppState) -> Result<(), String> {
+    if state
+        .server
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .is_some()
+    {
+        return Err("转换前请先停止内置 Git 服务".into());
+    }
+    Ok(())
+}
+
+async fn location_job<T: Send + 'static>(
+    state: &AppState,
+    source_id: i64,
+    converting: bool,
+    operation: impl FnOnce(&Db, &BackupSource) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let job = state.index_work.begin(IndexTask::Edit)?;
+    if converting {
+        check_conversion_idle(state)?;
+    }
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _job = job;
+        let source = db.get_backup_source(source_id)?.ok_or("备份位置不存在")?;
+        operation(&db, &source)
+    })
+    .await
+    .map_err(|e| format!("备份位置操作异常，{e}"))?
+}
+
+#[tauri::command]
+pub async fn preview_backup_manifest(
+    state: State<'_, AppState>,
+    source_id: i64,
+    include_remotes: bool,
+) -> Result<backup::manifest::Preview, String> {
+    location_job(&state, source_id, false, move |db, source| {
+        backup::manifest::preview(db, source, include_remotes)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_backup_manifest(
+    state: State<'_, AppState>,
+    source_id: i64,
+    include_remotes: bool,
+    fingerprint: String,
+) -> Result<(), String> {
+    location_job(&state, source_id, false, move |db, source| {
+        backup::manifest::save(db, source, include_remotes, &fingerprint)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn link_backup(
+    state: State<'_, AppState>,
+    source_id: i64,
+    request: backup::Link,
+) -> Result<(), String> {
+    location_job(&state, source_id, false, move |db, source| {
+        backup::link_repository(db, source, &request)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn clone_from_source(
     state: State<'_, AppState>,
     source_id: i64,
-    repo_path: String,
-    dest_parent: String,
+    request: backup::Restore,
 ) -> Result<String, String> {
-    let source = state
-        .db
-        .get_backup_source(source_id)?
-        .ok_or_else(|| "备份源不存在".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        backup::clone_from_source(&source, Path::new(&repo_path), Path::new(&dest_parent))
+    location_job(&state, source_id, false, move |_, source| {
+        backup::restore_repository(source, &request)
     })
     .await
-    .map_err(|e| format!("克隆线程异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn convert_backup(
+    state: State<'_, AppState>,
+    source_id: i64,
+    request: backup::Convert,
+) -> Result<backup::Converted, String> {
+    location_job(&state, source_id, true, move |_, source| {
+        backup::convert_repository(source, &request)
+    })
+    .await
 }
 
 #[tauri::command]
