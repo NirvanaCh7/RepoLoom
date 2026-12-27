@@ -160,13 +160,13 @@ export default function App() {
   }, [notify]);
 
   const runScan = useCallback(
-    async (ids?: number[], silent = false) => {
+    async (ids?: number[], startup = false) => {
       if (scanInFlight.current) return;
       scanInFlight.current = true;
       setScanning(true);
       setProgress(null);
       try {
-        const summary = await api.scan(ids);
+        const summary = await api.scan(ids, startup);
         if (summary.canceled) {
           notify("已取消扫描，原索引保持不变");
           return;
@@ -175,7 +175,7 @@ export default function App() {
           const [first] = summary.incompleteRoots;
           const count = summary.incompleteRoots.length;
           notify(`未完整读取 ${first}${count > 1 ? ` 等 ${count} 个目录` : ""}，已保留未确认的仓库`, "error");
-        } else if (!silent || summary.added > 0 || summary.missing > 0) {
+        } else if (!startup || summary.added > 0 || summary.missing > 0) {
           notify(
             `扫描完成：新增 ${summary.added} · 更新 ${summary.updated} · 缺失 ${summary.missing}，用时 ${(
               summary.durationMs / 1000

@@ -475,3 +475,77 @@ fn sizes_use_raw_git_filenames_and_do_not_follow_directory_symlinks() {
     );
     assert_eq!(p.dirty_files, 2);
 }
+#[test]
+fn startup_rechecks_deep_children_and_discovers_shallow_nested_repositories() {
+    let dir = TestDir::new("nested");
+    let parent = dir.repo("parent");
+    dir.repo("parent/apps/editor");
+    let deep = dir.repo("parent/packages/engine/core");
+    dir.repo("parent/node_modules/ignored");
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    db.add_root(parent.to_str().unwrap(), 1).unwrap();
+    let scan = |startup| {
+        scanner::scan_with_mode(&db, None, &AtomicBool::new(false), startup, |_| {}).unwrap()
+    };
+    assert_eq!(scan(true).found, 2);
+    assert_eq!(scan(false).found, 3);
+    let again = scan(true);
+    assert_eq!(
+        (again.found, again.missing),
+        (3, 0),
+        "unborn repositories must survive startup"
+    );
+    git(&deep, &["commit", "--allow-empty", "-qm", "first"]);
+    assert_eq!(scan(true).found, 3);
+    assert!(
+        db.list_repos(&Default::default())
+            .unwrap()
+            .iter()
+            .any(|r| { r.name == "core" && r.head_subject.as_deref() == Some("first") })
+    );
+    fs::remove_dir_all(deep).unwrap();
+    assert_eq!(scan(true).missing, 1);
+}
+
+#[test]
+fn initialized_submodules_bypass_depth_shortcut_but_respect_registered_roots() {
+    let dir = TestDir::new("modules");
+    let parent = dir.repo("parent");
+    let module = dir.repo("module");
+    git(&module, &["commit", "--allow-empty", "-qm", "initial"]);
+    let path = "vendor/group/子模块 demo";
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "--",
+            "../module",
+            path,
+        ],
+    );
+    assert!(parent.join(path).join(".git").is_file());
+    dir.repo("parent/vendor/other");
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    db.add_root(parent.to_str().unwrap(), 1).unwrap();
+    let scan = |startup| {
+        scanner::scan_with_mode(&db, None, &AtomicBool::new(false), startup, |_| {}).unwrap()
+    };
+    assert_eq!(scan(true).found, 2);
+    assert_eq!(scan(false).found, 2);
+    let child = db
+        .add_root(parent.join("vendor").to_str().unwrap(), 2)
+        .unwrap();
+    assert_eq!(scan(false).found, 3);
+    db.set_root_enabled(child.id, false).unwrap();
+    let next = scan(true);
+    assert_eq!((next.found, next.missing), (1, 0));
+    fs::write(parent.join(".gitmodules"),
+        "[submodule \"outside\"]\n path = ../module\n[submodule \"uninitialized\"]\n path = vendor/missing\n"
+    ).unwrap();
+    assert_eq!(scan(true).found, 1);
+    assert!(!parent.join("vendor/missing").exists());
+}

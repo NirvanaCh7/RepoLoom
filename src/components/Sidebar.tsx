@@ -116,6 +116,7 @@ export function Sidebar({
 
       <button
         className="primary block"
+        title={scanning ? "取消本次扫描，保留原索引" : "深入检查所有已启用目录，包含子模块与嵌套仓库，最多 10 层"}
         onClick={scanning ? onCancelScan : onScanAll}
         disabled={canceling || (!scanning && !roots.some((root) => root.enabled))}
       >

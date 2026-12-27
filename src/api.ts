@@ -52,7 +52,7 @@ export const api = {
   getRepoDetail: (id: number) => invoke<RepoDetail>("get_repo_detail", { id }),
   openRepo: (id: number, mode: "finder" | "editor" | "terminal") =>
     invoke<void>("open_repo", { id, mode }),
-  scan: (rootIds?: number[]) => invoke<ScanSummary>("scan", { rootIds: rootIds ?? null }),
+  scan: (rootIds?: number[], startup = false) => invoke<ScanSummary>("scan", { rootIds: rootIds ?? null, startup }),
   listBackupRepos: () => invoke<BackupRepo[]>("list_backup_repos"),
   listBackupSources: () => invoke<BackupSource[]>("list_backup_sources"),
   addBackupSource: (name: string, path: string) =>

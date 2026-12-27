@@ -690,15 +690,22 @@ pub async fn scan(
     app: AppHandle,
     state: State<'_, AppState>,
     root_ids: Option<Vec<i64>>,
+    startup: Option<bool>,
 ) -> Result<ScanSummary, String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let scan = state.index_work.begin(IndexTask::Scan(cancel.clone()))?;
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _scan = scan;
-        let summary = scanner::scan(&db, root_ids.as_deref(), &cancel, |progress| {
-            let _ = app.emit("scan:progress", progress);
-        })?;
+        let summary = scanner::scan_with_mode(
+            &db,
+            root_ids.as_deref(),
+            &cancel,
+            startup.unwrap_or(false),
+            |progress| {
+                let _ = app.emit("scan:progress", progress);
+            },
+        )?;
         let _ = app.emit("scan:finished", &summary);
         Ok(summary)
     })

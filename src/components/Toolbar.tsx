@@ -110,7 +110,7 @@ export function Toolbar({
           </button>
         </div>
 
-        <button className="ghost scan-btn" onClick={onScan} disabled={scanning}>
+        <button className="ghost scan-btn" title="深入扫描当前范围，包含嵌套仓库和子模块" onClick={onScan} disabled={scanning}>
           <Icon name="refresh" size={15} />
           {scanning ? "扫描中" : "刷新"}
         </button>

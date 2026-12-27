@@ -349,26 +349,29 @@ impl Db {
             .map_err(|e| e.to_string())
     }
 
-    pub(crate) fn indexed_heads(&self, root: i64) -> Result<HashMap<String, CommitInfo>, String> {
+    pub(crate) fn indexed_heads(
+        &self,
+        root: i64,
+    ) -> Result<HashMap<String, Option<CommitInfo>>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT path, head_sha, head_author, head_subject, last_commit_at FROM repos \
-             WHERE root_id = ?1 AND head_sha IS NOT NULL AND head_author IS NOT NULL \
-             AND head_subject IS NOT NULL AND last_commit_at IS NOT NULL",
+                 WHERE root_id = ?1",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([root], |row| {
-                Ok((
-                    row.get(0)?,
-                    CommitInfo {
-                        sha: row.get(1)?,
-                        author: row.get(2)?,
-                        subject: row.get(3)?,
-                        at: row.get(4)?,
-                    },
-                ))
+                let head = match (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?) {
+                    (Some(sha), Some(author), Some(subject), Some(at)) => Some(CommitInfo {
+                        sha,
+                        author,
+                        subject,
+                        at,
+                    }),
+                    _ => None,
+                };
+                Ok((row.get(0)?, head))
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<_>>()

@@ -50,27 +50,153 @@ struct Discovery {
     complete: bool,
 }
 
-/// Walk a root and collect git repositories, skipping heavy build/vendor folders.
-pub fn discover(root: &Path, max_depth: usize, cancel: &AtomicBool) -> Vec<PathBuf> {
-    walk(root, max_depth, cancel, &HashSet::new()).paths
+const MAX_DEPTH: usize = 10;
+const STARTUP_INSIDE_WORKTREE: usize = 2;
+
+/// Resolve explicit submodule paths and previously indexed paths one component
+/// at a time. They may bypass a pruning rule, never a symlink or a paused root.
+fn nested_repo(
+    base: &Path,
+    relative: &Path,
+    budget: usize,
+    roots: &HashSet<&Path>,
+) -> std::io::Result<Option<(PathBuf, usize)>> {
+    let mut dir = base.to_path_buf();
+    let mut depth = 0;
+    for component in relative.components() {
+        let std::path::Component::Normal(part) = component else {
+            return Ok(None);
+        };
+        depth += 1;
+        if depth > budget || part.eq_ignore_ascii_case(std::ffi::OsStr::new(".git")) {
+            return Ok(None);
+        }
+        dir.push(part);
+        if roots.contains(dir.as_path()) {
+            return Ok(None);
+        }
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() && !meta.is_symlink() => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    if depth > 0 && is_repo(&dir)? {
+        Ok(Some((dir, depth)))
+    } else {
+        Ok(None)
+    }
 }
 
-fn walk(root: &Path, max_depth: usize, cancel: &AtomicBool, roots: &HashSet<&Path>) -> Discovery {
-    let mut paths = Vec::new();
+/// Use Git's config parser for quoting and submodule names. No init, clone,
+/// network access or config includes, even for entries below vendor/.
+fn module_paths(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    match std::fs::symlink_metadata(dir.join(".gitmodules")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Ok(Vec::new()),
+        Ok(_) => {}
+    }
+    let git = tools::git_bin().ok_or_else(|| std::io::Error::other("Git unavailable"))?;
+    let result = tools::command(git)
+        .current_dir(dir)
+        .args([
+            "config",
+            "--no-includes",
+            "--null",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+        ])
+        .output()?;
+    if !result.status.success() && result.status.code() != Some(1) {
+        return Err(std::io::Error::other("Invalid .gitmodules"));
+    }
+    Ok(result
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|row| {
+            let path = &row[row.iter().position(|b| *b == b'\n')? + 1..];
+            std::str::from_utf8(path).ok().map(PathBuf::from)
+        })
+        .collect())
+}
+
+pub fn discover(root: &Path, max_depth: usize, cancel: &AtomicBool) -> Vec<PathBuf> {
+    walk(
+        root,
+        max_depth,
+        cancel,
+        &HashSet::new(),
+        false,
+        std::iter::empty(),
+    )
+    .paths
+}
+
+fn walk<'a>(
+    root: &Path,
+    max_depth: usize,
+    cancel: &AtomicBool,
+    roots: &HashSet<&Path>,
+    startup: bool,
+    known: impl Iterator<Item = &'a String>,
+) -> Discovery {
+    let mut paths = HashSet::new();
     let mut complete = true;
-    let mut stack = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0, max_depth)];
+    if startup {
+        // Recheck deep children discovered during manual scans, even unborn
+        // repositories. A shallow discovery pass must not mark them missing.
+        for name in known {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Ok(relative) = Path::new(name).strip_prefix(root) else {
+                continue;
+            };
+            if relative.components().count() <= STARTUP_INSIDE_WORKTREE {
+                continue;
+            }
+            match nested_repo(root, relative, max_depth, roots) {
+                Ok(Some((dir, depth))) => stack.push((dir, depth, depth)),
+                Ok(None) => {}
+                Err(_) => complete = false,
+            }
+        }
+    }
+    while let Some((dir, depth, mut limit)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        // Each registered root owns its subtree, even when paused or not selected.
         if depth > 0 && roots.contains(dir.as_path()) {
             continue;
         }
         match is_repo(&dir) {
             Ok(true) => {
-                paths.push(dir);
-                continue;
+                if !paths.insert(dir.clone()) || !dir.join(".git").exists() || depth >= max_depth {
+                    continue;
+                }
+                if startup {
+                    limit = max_depth.min(depth + STARTUP_INSIDE_WORKTREE);
+                }
+                match module_paths(&dir) {
+                    Ok(modules) => {
+                        for module in modules {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            match nested_repo(&dir, &module, max_depth - depth, roots) {
+                                Ok(Some((path, n))) => stack.push((path, depth + n, max_depth)),
+                                Ok(None) => {}
+                                Err(_) => complete = false,
+                            }
+                        }
+                    }
+                    Err(_) => complete = false,
+                }
             }
             Err(_) => {
                 complete = false;
@@ -78,7 +204,7 @@ fn walk(root: &Path, max_depth: usize, cancel: &AtomicBool, roots: &HashSet<&Pat
             }
             Ok(false) => {}
         }
-        if depth >= max_depth {
+        if depth >= limit {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -97,7 +223,7 @@ fn walk(root: &Path, max_depth: usize, cancel: &AtomicBool, roots: &HashSet<&Pat
                 complete = false;
                 continue;
             };
-            if !ty.is_dir() {
+            if !ty.is_dir() || ty.is_symlink() {
                 continue;
             }
             let name = entry.file_name();
@@ -105,9 +231,10 @@ fn walk(root: &Path, max_depth: usize, cancel: &AtomicBool, roots: &HashSet<&Pat
             if name.starts_with('.') || PRUNE_DIRS.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
                 continue;
             }
-            stack.push((entry.path(), depth + 1));
+            stack.push((entry.path(), depth + 1, limit));
         }
     }
+    let mut paths: Vec<_> = paths.into_iter().collect();
     paths.sort_unstable();
     Discovery { paths, complete }
 }
@@ -118,6 +245,16 @@ pub fn scan(
     db: &Db,
     root_ids: Option<&[i64]>,
     cancel: &AtomicBool,
+    progress: impl Fn(ScanProgress) + Sync,
+) -> Result<ScanSummary, String> {
+    scan_with_mode(db, root_ids, cancel, false, progress)
+}
+
+pub fn scan_with_mode(
+    db: &Db,
+    root_ids: Option<&[i64]>,
+    cancel: &AtomicBool,
+    startup: bool,
     progress: impl Fn(ScanProgress) + Sync,
 ) -> Result<ScanSummary, String> {
     if tools::git_bin().is_none() {
@@ -149,7 +286,15 @@ pub fn scan(
             total: 0,
             repo: None,
         });
-        let mut discovery = walk(Path::new(&root.path), 10, cancel, &roots);
+        let heads = db.indexed_heads(root.id)?;
+        let mut discovery = walk(
+            Path::new(&root.path),
+            MAX_DEPTH,
+            cancel,
+            &roots,
+            startup,
+            heads.keys(),
+        );
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -166,7 +311,6 @@ pub fn scan(
                 repo: None,
             });
         }
-        let heads = db.indexed_heads(root.id)?;
         let counter = AtomicUsize::new(0);
         let collected: Vec<_> = discovery
             .paths
@@ -175,7 +319,9 @@ pub fn scan(
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let old = heads.get(path.to_string_lossy().as_ref());
+                let old = heads
+                    .get(path.to_string_lossy().as_ref())
+                    .and_then(Option::as_ref);
                 let probe = gitinfo::probe_for_scan(path, cancel, old);
                 let done = counter.fetch_add(1, Ordering::Relaxed) + 1;
                 if done.is_multiple_of(15) || done == total {
