@@ -15,7 +15,10 @@ fn source(path: &Path) -> BackupSource {
     BackupSource {
         id: 1,
         name: "local".to_string(),
-        path: path.to_string_lossy().into_owned(),
+        path: std::fs::canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
         created_at: 1,
         repo_count: 0,
     }

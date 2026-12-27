@@ -10,6 +10,7 @@ use std::time::Duration;
 use std::os::unix::process::CommandExt;
 
 use crate::backup;
+use crate::gitinfo::git_path;
 use crate::models::{BackupSource, GitServerStatus};
 use crate::tools;
 
@@ -141,13 +142,15 @@ pub fn start(
         .arg("--export-all")
         .arg("--strict-paths")
         .arg("--informative-errors")
-        .arg(format!("--base-path={}", base.display()))
+        .arg(format!("--base-path={}", git_path(base)))
         .arg(format!("--listen={bind}"))
         .arg(format!("--port={port}"));
     if allow_write {
         cmd.arg("--enable=receive-pack");
     }
-    cmd.args(&exports);
+    for path in &exports {
+        cmd.arg(git_path(path).as_ref());
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

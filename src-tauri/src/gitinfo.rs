@@ -30,14 +30,31 @@ pub struct Probe {
     pub size_bytes: i64,
 }
 
+// Git for Windows expects drive/UNC syntax in command arguments, without Rust's verbatim prefix.
+pub(crate) fn git_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    let value = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let normal = if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+            format!("//{unc}")
+        } else {
+            value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()
+        };
+        normal.replace('\\', "/").into()
+    }
+    #[cfg(not(windows))]
+    value
+}
+
 fn run_git_bytes(path: &Path, gitdir: &Path, kind: &str, args: &[&str]) -> Option<Vec<u8>> {
     let bin = crate::tools::git_bin()?;
     let mut cmd = crate::tools::command(bin);
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C");
     if kind == "bare" {
-        cmd.arg(format!("--git-dir={}", gitdir.display()));
+        cmd.arg(format!("--git-dir={}", git_path(gitdir)));
     } else {
         cmd.arg("-C").arg(path);
     }
@@ -298,17 +315,8 @@ pub fn primary_remote(path: &Path) -> Option<(String, String)> {
 }
 
 pub fn is_bare_repo(path: &Path) -> bool {
-    let bin = match crate::tools::git_bin() {
-        Some(bin) => bin,
-        None => return false,
-    };
-    crate::tools::command(bin)
-        .arg(format!("--git-dir={}", path.display()))
-        .args(["rev-parse", "--is-bare-repository"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
-        .unwrap_or(false)
+    run_git(path, path, "bare", &["rev-parse", "--is-bare-repository"])
+        .is_some_and(|output| output.trim() == "true")
 }
 
 fn finish(host: String, path: &str) -> (Option<String>, Option<String>, Option<String>) {

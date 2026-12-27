@@ -420,7 +420,9 @@ fn counts_bare_refs_without_touching_a_worktree() {
     git(&repo, &["commit", "--allow-empty", "-qm", "initial"]);
     git(&repo, &["tag", "release"]);
     git(&repo, &["clone", "-q", "--bare", ".", "../copy.git"]);
-    let copy = dir.0.join("copy.git");
+    // Backup checks use canonical paths, which carry a verbatim prefix on Windows.
+    let copy = fs::canonicalize(dir.0.join("copy.git")).unwrap();
+    assert!(gitinfo::is_bare_repo(&copy));
     let p = gitinfo::probe(&copy).unwrap();
     assert_eq!(p.kind, "bare");
     assert_eq!(p.name, "copy");

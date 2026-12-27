@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db::Db;
-use crate::gitinfo;
+use crate::gitinfo::{self, git_path};
 use crate::models::{
     BackupRepo, BackupReport, BackupResult, BackupSource, BackupSourceReport, BackupTargetKind,
     SourceRepo,
@@ -27,22 +27,6 @@ const PRUNE: &[&str] = &[
     ".cache",
     "Library",
 ];
-
-// Git for Windows expects drive/UNC syntax in URLs, without Rust's verbatim prefix.
-pub(crate) fn git_path(path: &Path) -> std::borrow::Cow<'_, str> {
-    let value = path.to_string_lossy();
-    #[cfg(windows)]
-    {
-        let normal = if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            format!("//{unc}")
-        } else {
-            value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()
-        };
-        normal.replace('\\', "/").into()
-    }
-    #[cfg(not(windows))]
-    value
-}
 
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
     let bin = tools::git_bin().ok_or_else(|| "未找到可用的 git".to_string())?;

@@ -13,7 +13,11 @@ use super::{
     models::{CloneSnapshot, Repository, SavedRef, slug},
     parent_dir, process,
 };
-use crate::{backup::git_path, db::Db, gitinfo, now_ms, tools};
+use crate::{
+    db::Db,
+    gitinfo::{self, git_path},
+    now_ms, tools,
+};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(3600);
 
